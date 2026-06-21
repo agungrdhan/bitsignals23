@@ -65,3 +65,99 @@ def calculate_tp_sl(df_1m, direction):
         "tp2_rr":      tp2_rr,
         "atr_fallback": atr_fallback,
     }
+
+
+def _trend_meter(h4_result, h1_result, df_h4):
+    h1_score = h1_result["score"]
+    h1_adx   = h1_result["adx"]
+    h4_ema, _ = ind.ema_stack(df_h4)
+    h4_agrees  = (h4_result["score"] > 0) == (h1_score > 0)
+    h4_aligned = (h4_ema != 0) and h4_agrees
+    strength   = "STRONG" if (h1_adx >= 25 and h4_aligned) else "WEAK"
+    direction  = "▲" if h1_score > 0 else "▼"
+    return {"direction": direction, "strength": strength, "adx": h1_adx, "h4_aligned": h4_aligned}
+
+
+def get_quick_signal(symbol):
+    funding = fetch_funding(symbol)
+    dfs     = {tf: fetch_klines(symbol, interval) for tf, interval in QTF_MAP.items()}
+    results = {tf: analyze_timeframe(dfs[tf], funding_rate=funding) for tf in QTF_MAP}
+
+    h1_score = results["H1"]["score"]
+    if abs(h1_score) <= 0.05:
+        return {"suppressed": True, "symbol": symbol, "reason": "H1 flat"}
+
+    primary_score = results["30m"]["score"]
+    if abs(primary_score) <= 0.05:
+        return {"suppressed": True, "symbol": symbol, "reason": "30m has no clear direction"}
+    direction = "LONG" if primary_score > 0 else "SHORT"
+
+    trend = _trend_meter(results["H4"], results["H1"], dfs["H4"])
+
+    rep = full_report(
+        {"H4": results["H4"], "H1": results["H1"], "M15": results["30m"]},
+        primary="H1",
+        funding_rate=funding,
+    )
+    confidence = rep["confidence"]
+    if trend["strength"] == "WEAK":
+        confidence = round(max(confidence - 10, 0), 1)
+
+    tp_sl = calculate_tp_sl(dfs["1m"], direction)
+
+    return {
+        "symbol":      symbol,
+        "suppressed":  False,
+        "direction":   direction,
+        "confidence":  confidence,
+        "trend_meter": trend,
+        "tf_scores": {
+            "H1":  {"score": results["H1"]["score"]},
+            "30m": {"score": results["30m"]["score"]},
+            "1m":  {"score": results["1m"]["score"]},
+        },
+        "tp_sl":       tp_sl,
+        "regime":      rep["regime"],
+        "manip_risk":  rep["manip_risk"],
+        "manip_flags": rep["manip_flags"],
+        "funding":     funding,
+    }
+
+
+def format_quick_message(symbol, result):
+    d     = result["direction"]
+    arrow = "▲ LONG" if d == "LONG" else "▼ SHORT"
+    tm    = result["trend_meter"]
+    tps   = result["tp_sl"]
+    sc    = result["tf_scores"]
+    fallback = " (ATR est.)" if tps["atr_fallback"] else ""
+
+    def tf_dir(score):
+        return "LONG" if score > 0.05 else "SHORT" if score < -0.05 else "FLAT"
+
+    lines = [
+        f"⚡ QUICK MODE — {symbol} (10-15 min)",
+        "",
+        f"<b>{arrow}  {result['confidence']}%</b>",
+        f"Trend: {tm['direction']} {tm['strength']}  (H4 {'aligned' if tm['h4_aligned'] else 'mixed'}, ADX {tm['adx']:.0f})",
+    ]
+    if tm["strength"] == "WEAK":
+        lines.append("⚠ Low conviction — consider skipping")
+    if result["manip_risk"] > 50:
+        lines.append("⚠ High manipulation risk")
+    lines += [
+        "",
+        f"H1  : {tf_dir(sc['H1']['score'])}  ({sc['H1']['score']:+.2f})  — trend context",
+        f"30m : {tf_dir(sc['30m']['score'])}  ({sc['30m']['score']:+.2f})  — setup confirmed",
+        f"1m  : {tf_dir(sc['1m']['score'])}  ({sc['1m']['score']:+.2f})  — trigger active",
+        "",
+        f"SL:  {tps['sl']:,.0f}  ({tps['sl_pct']:+.2f}%){fallback}",
+        f"TP1: {tps['tp1']:,.0f}  ({tps['tp1_pct']:+.2f}%)  RR {tps['tp1_rr']:.1f}{fallback}",
+        f"TP2: {tps['tp2']:,.0f}  ({tps['tp2_pct']:+.2f}%)  RR {tps['tp2_rr']:.1f}{fallback}",
+        "",
+        f"Regime: {result['regime']}",
+        f"Manip Risk: {result['manip_risk']}/100",
+        "",
+        "<i>Quick mode: tight hold 10-15 min. Exit at TP1 if momentum fades.</i>",
+    ]
+    return "\n".join(lines)
