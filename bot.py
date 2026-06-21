@@ -4,6 +4,7 @@ import os
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 from run import get_signal, format_telegram_message
+from quick_engine import get_quick_signal, format_quick_message
 
 try:
     from dotenv import load_dotenv
@@ -31,6 +32,58 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "<b>📊 Bitsignals Bot — Command Reference</b>\n"
+        "\n"
+        "<b>/signal</b>\n"
+        "  Get the latest signal for all watched symbols right now.\n"
+        "  Usage: <code>/signal</code>\n"
+        "\n"
+        "<b>/signal [SYMBOL]</b>\n"
+        "  Get a signal for any specific futures symbol on demand.\n"
+        "  Usage: <code>/signal ETHUSDT</code>\n"
+        "\n"
+        "<b>/signal_quick [SYMBOL]</b>\n"
+        "  Get a quick scalp signal (10-15 min hold) with TP1/TP2/SL and trend meter.\n"
+        "  Usage: <code>/signal_quick</code> or <code>/signal_quick ETHUSDT</code>\n"
+        "\n"
+        "<b>/add [SYMBOL]</b>\n"
+        "  Add a symbol to your hourly watchlist.\n"
+        "  Usage: <code>/add SOLUSDT</code>\n"
+        "\n"
+        "<b>/remove [SYMBOL]</b>\n"
+        "  Remove a symbol from your watchlist.\n"
+        "  Usage: <code>/remove SOLUSDT</code>\n"
+        "\n"
+        "<b>/list</b>\n"
+        "  Show all symbols currently on your watchlist.\n"
+        "  Usage: <code>/list</code>\n"
+        "\n"
+        "<b>/pause</b>\n"
+        "  Stop the scheduled hourly signals. You can still use /signal manually.\n"
+        "  Usage: <code>/pause</code>\n"
+        "\n"
+        "<b>/resume</b>\n"
+        "  Re-enable scheduled signals after a pause.\n"
+        "  Usage: <code>/resume</code>\n"
+        "\n"
+        "<b>/interval [MINUTES]</b>\n"
+        "  Change how often signals are sent automatically (minimum 5 minutes).\n"
+        "  Usage: <code>/interval 30</code>\n"
+        "\n"
+        "<b>/status</b>\n"
+        "  Show the current bot state: running/paused, interval, and watched symbols.\n"
+        "  Usage: <code>/status</code>\n"
+        "\n"
+        "<b>/help</b>\n"
+        "  Show this message.\n"
+        "\n"
+        "<i>⚡ SIGNAL CHANGE alerts are sent automatically when a symbol's direction flips or confidence shifts by 15%+.</i>"
+    )
+    await update.message.reply_text(text, parse_mode="HTML")
 
 
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -91,6 +144,25 @@ async def cmd_signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(msg, parse_mode="HTML")
         except Exception as e:
             await update.message.reply_text(f"Error fetching {symbol}: {e}")
+
+
+async def cmd_signal_quick(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    args = context.args
+    state = load_state()
+    symbol = args[0].upper() if args else state["symbols"][0]
+    await update.message.reply_text(f"⚡ Fetching quick signal for {symbol}...")
+    try:
+        result = get_quick_signal(symbol)
+        if result.get("suppressed"):
+            reason = result.get("reason", "No clear direction")
+            await update.message.reply_text(
+                f"No clear direction — skipping quick signal.\n({reason})"
+            )
+            return
+        msg = format_quick_message(result["symbol"], result)
+        await update.message.reply_text(msg, parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"Error fetching quick signal for {symbol}: {e}")
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -165,9 +237,11 @@ def main():
     save_state(state)  # ensure state.json exists
 
     app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("list", cmd_list))
     app.add_handler(CommandHandler("signal", cmd_signal))
+    app.add_handler(CommandHandler("signal_quick", cmd_signal_quick))
     app.add_handler(CommandHandler("add", cmd_add))
     app.add_handler(CommandHandler("remove", cmd_remove))
     app.add_handler(CommandHandler("pause", cmd_pause))
