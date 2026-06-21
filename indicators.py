@@ -1,0 +1,275 @@
+"""
+indicators.py
+Self-contained indicator math (no pandas-ta dependency, no numpy version lock).
+Every function takes a pandas DataFrame with columns: open, high, low, close, volume.
+Returns either a Series or a scalar/dict for the latest reading.
+"""
+import numpy as np
+import pandas as pd
+
+
+# ----------------------------------------------------------------------
+# Primitives
+# ----------------------------------------------------------------------
+def ema(s: pd.Series, n: int) -> pd.Series:
+    return s.ewm(span=n, adjust=False).mean()
+
+
+def sma(s: pd.Series, n: int) -> pd.Series:
+    return s.rolling(n).mean()
+
+
+def true_range(df: pd.DataFrame) -> pd.Series:
+    h, l, c = df["high"], df["low"], df["close"]
+    pc = c.shift(1)
+    tr = pd.concat([(h - l), (h - pc).abs(), (l - pc).abs()], axis=1).max(axis=1)
+    return tr
+
+
+def atr(df: pd.DataFrame, n: int = 14) -> pd.Series:
+    return true_range(df).ewm(alpha=1 / n, adjust=False).mean()
+
+
+# ----------------------------------------------------------------------
+# TREND family
+# ----------------------------------------------------------------------
+def ema_stack(df, fast=20, mid=50, slow=200):
+    """Return +1 bullish stack, -1 bearish stack, 0 mixed."""
+    c = df["close"]
+    ef, em, es = ema(c, fast).iloc[-1], ema(c, mid).iloc[-1], ema(c, slow).iloc[-1]
+    price = c.iloc[-1]
+    if price > ef > em > es:
+        return 1, f"price>{fast}>{mid}>{slow} (clean uptrend)"
+    if price < ef < em < es:
+        return -1, f"price<{fast}<{mid}<{slow} (clean downtrend)"
+    return 0, "EMAs interleaved (no clean trend)"
+
+
+def macd(df, fast=12, slow=26, signal=9):
+    c = df["close"]
+    line = ema(c, fast) - ema(c, slow)
+    sig = ema(line, signal)
+    hist = line - sig
+    cross = 0
+    if hist.iloc[-1] > 0 and hist.iloc[-2] <= 0:
+        cross = 1
+    elif hist.iloc[-1] < 0 and hist.iloc[-2] >= 0:
+        cross = -1
+    direction = 1 if hist.iloc[-1] > 0 else -1
+    return direction, cross, hist.iloc[-1]
+
+
+def adx(df, n=14):
+    """Average Directional Index — trend STRENGTH (not direction)."""
+    up = df["high"].diff()
+    dn = -df["low"].diff()
+    plus_dm = np.where((up > dn) & (up > 0), up, 0.0)
+    minus_dm = np.where((dn > up) & (dn > 0), dn, 0.0)
+    tr = true_range(df)
+    atr_ = tr.ewm(alpha=1 / n, adjust=False).mean()
+    plus_di = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1 / n, adjust=False).mean() / atr_
+    minus_di = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1 / n, adjust=False).mean() / atr_
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    adx_val = dx.ewm(alpha=1 / n, adjust=False).mean().iloc[-1]
+    di_dir = 1 if plus_di.iloc[-1] > minus_di.iloc[-1] else -1
+    return adx_val, di_dir
+
+
+def supertrend(df, n=10, mult=3.0):
+    hl2 = (df["high"] + df["low"]) / 2
+    a = atr(df, n)
+    upper = hl2 + mult * a
+    lower = hl2 - mult * a
+    close = df["close"]
+    st = pd.Series(index=df.index, dtype=float)
+    dir_ = pd.Series(index=df.index, dtype=int)
+    dir_.iloc[0] = 1
+    for i in range(1, len(df)):
+        if close.iloc[i] > upper.iloc[i - 1]:
+            dir_.iloc[i] = 1
+        elif close.iloc[i] < lower.iloc[i - 1]:
+            dir_.iloc[i] = -1
+        else:
+            dir_.iloc[i] = dir_.iloc[i - 1]
+            if dir_.iloc[i] == 1:
+                lower.iloc[i] = max(lower.iloc[i], lower.iloc[i - 1])
+            else:
+                upper.iloc[i] = min(upper.iloc[i], upper.iloc[i - 1])
+    return int(dir_.iloc[-1])
+
+
+def ichimoku_signal(df):
+    h, l, c = df["high"], df["low"], df["close"]
+    conv = (h.rolling(9).max() + l.rolling(9).min()) / 2
+    base = (h.rolling(26).max() + l.rolling(26).min()) / 2
+    span_a = ((conv + base) / 2).shift(26)
+    span_b = ((h.rolling(52).max() + l.rolling(52).min()) / 2).shift(26)
+    price = c.iloc[-1]
+    cloud_top = max(span_a.iloc[-1], span_b.iloc[-1])
+    cloud_bot = min(span_a.iloc[-1], span_b.iloc[-1])
+    if price > cloud_top:
+        return 1
+    if price < cloud_bot:
+        return -1
+    return 0
+
+
+# ----------------------------------------------------------------------
+# MOMENTUM family
+# ----------------------------------------------------------------------
+def rsi(df, n=14):
+    d = df["close"].diff()
+    gain = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    loss = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    return (100 - 100 / (1 + rs)).iloc[-1]
+
+
+def stoch_rsi(df, n=14, k=3, d=3):
+    d_ = df["close"].diff()
+    gain = d_.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    loss = (-d_.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    r = 100 - 100 / (1 + rs)
+    mn, mx = r.rolling(n).min(), r.rolling(n).max()
+    stoch = 100 * (r - mn) / (mx - mn).replace(0, np.nan)
+    kline = stoch.rolling(k).mean()
+    return kline.iloc[-1]
+
+
+def cci(df, n=20):
+    tp = (df["high"] + df["low"] + df["close"]) / 3
+    ma = tp.rolling(n).mean()
+    md = (tp - ma).abs().rolling(n).mean()
+    return ((tp - ma) / (0.015 * md)).iloc[-1]
+
+
+def williams_r(df, n=14):
+    hh = df["high"].rolling(n).max()
+    ll = df["low"].rolling(n).min()
+    return (-100 * (hh - df["close"]) / (hh - ll)).iloc[-1]
+
+
+def momentum_roc(df, n=10):
+    return (df["close"].pct_change(n) * 100).iloc[-1]
+
+
+def mfi(df, n=14):
+    tp = (df["high"] + df["low"] + df["close"]) / 3
+    mf = tp * df["volume"]
+    pos = mf.where(tp > tp.shift(1), 0).rolling(n).sum()
+    neg = mf.where(tp < tp.shift(1), 0).rolling(n).sum()
+    mr = pos / neg.replace(0, np.nan)
+    return (100 - 100 / (1 + mr)).iloc[-1]
+
+
+# ----------------------------------------------------------------------
+# VOLATILITY family
+# ----------------------------------------------------------------------
+def bollinger(df, n=20, k=2):
+    c = df["close"]
+    ma = c.rolling(n).mean()
+    sd = c.rolling(n).std()
+    upper, lower = ma + k * sd, ma - k * sd
+    price = c.iloc[-1]
+    width = (upper.iloc[-1] - lower.iloc[-1]) / ma.iloc[-1]
+    pctb = (price - lower.iloc[-1]) / (upper.iloc[-1] - lower.iloc[-1])
+    return pctb, width
+
+
+def keltner_break(df, n=20, mult=2):
+    c = df["close"]
+    ma = ema(c, n)
+    a = atr(df, n)
+    upper, lower = ma + mult * a, ma - mult * a
+    price = c.iloc[-1]
+    if price > upper.iloc[-1]:
+        return 1
+    if price < lower.iloc[-1]:
+        return -1
+    return 0
+
+
+def atr_pct(df, n=14):
+    return (atr(df, n).iloc[-1] / df["close"].iloc[-1]) * 100
+
+
+def bb_squeeze(df, n=20):
+    """Bollinger inside Keltner = squeeze = volatility compression -> breakout pending."""
+    c = df["close"]
+    ma = c.rolling(n).mean()
+    sd = c.rolling(n).std()
+    bb_u, bb_l = ma + 2 * sd, ma - 2 * sd
+    kc = atr(df, n)
+    kc_u, kc_l = ema(c, n) + 1.5 * kc, ema(c, n) - 1.5 * kc
+    return bool(bb_u.iloc[-1] < kc_u.iloc[-1] and bb_l.iloc[-1] > kc_l.iloc[-1])
+
+
+# ----------------------------------------------------------------------
+# VOLUME family
+# ----------------------------------------------------------------------
+def obv_slope(df, n=20):
+    obv = (np.sign(df["close"].diff()) * df["volume"]).fillna(0).cumsum()
+    slope = obv.iloc[-1] - obv.iloc[-n]
+    return 1 if slope > 0 else -1, slope
+
+
+def cvd_proxy(df, n=20):
+    """Cumulative volume delta proxy from candle bodies (real CVD needs trade data)."""
+    body = df["close"] - df["open"]
+    rng = (df["high"] - df["low"]).replace(0, np.nan)
+    delta = (body / rng) * df["volume"]
+    cvd = delta.fillna(0).cumsum()
+    return 1 if cvd.iloc[-1] - cvd.iloc[-n] > 0 else -1
+
+
+def volume_spike(df, n=20, mult=2.0):
+    avg = df["volume"].rolling(n).mean().iloc[-2]
+    return df["volume"].iloc[-1] > mult * avg, df["volume"].iloc[-1] / avg
+
+
+def vwap_signal(df):
+    tp = (df["high"] + df["low"] + df["close"]) / 3
+    vwap = (tp * df["volume"]).cumsum() / df["volume"].cumsum()
+    return 1 if df["close"].iloc[-1] > vwap.iloc[-1] else -1
+
+
+# ----------------------------------------------------------------------
+# STRUCTURE family (S&R via fractal/pivot clustering)
+# ----------------------------------------------------------------------
+def fractal_levels(df, left=2, right=2):
+    highs, lows = [], []
+    h, l = df["high"].values, df["low"].values
+    for i in range(left, len(df) - right):
+        if h[i] == max(h[i - left:i + right + 1]):
+            highs.append(h[i])
+        if l[i] == min(l[i - left:i + right + 1]):
+            lows.append(l[i])
+    return highs, lows
+
+
+def nearest_sr(df, tol=0.005):
+    highs, lows = fractal_levels(df)
+    price = df["close"].iloc[-1]
+    res = [x for x in highs if x > price]
+    sup = [x for x in lows if x < price]
+    nearest_res = min(res) if res else None
+    nearest_sup = max(sup) if sup else None
+    near_res = nearest_res and abs(nearest_res - price) / price < tol
+    near_sup = nearest_sup and abs(price - nearest_sup) / price < tol
+    return nearest_sup, nearest_res, bool(near_sup), bool(near_res)
+
+
+def higher_highs_lows(df, lookback=20):
+    """Market structure: +1 = HH/HL (uptrend structure), -1 = LH/LL."""
+    h = df["high"].rolling(5).max()
+    l = df["low"].rolling(5).min()
+    hh = h.iloc[-1] > h.iloc[-lookback]
+    hl = l.iloc[-1] > l.iloc[-lookback]
+    lh = h.iloc[-1] < h.iloc[-lookback]
+    ll = l.iloc[-1] < l.iloc[-lookback]
+    if hh and hl:
+        return 1
+    if lh and ll:
+        return -1
+    return 0
