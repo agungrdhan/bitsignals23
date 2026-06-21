@@ -42,6 +42,88 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(symbols)
 
 
+async def cmd_signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    args = context.args
+    state = load_state()
+    symbols = [args[0].upper()] if args else state["symbols"]
+    for symbol in symbols:
+        await update.message.reply_text(f"Fetching {symbol}...")
+        try:
+            r = get_signal(symbol)
+            msg = format_telegram_message(r["symbol"], r["rep"], r["tf_results"], r["funding"])
+            await update.message.reply_text(msg, parse_mode="HTML")
+        except Exception as e:
+            await update.message.reply_text(f"Error fetching {symbol}: {e}")
+
+
+async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usage: /add SYMBOL  e.g. /add ETHUSDT")
+        return
+    symbol = context.args[0].upper()
+    state = load_state()
+    if symbol in state["symbols"]:
+        await update.message.reply_text(f"{symbol} is already in the watchlist.")
+        return
+    try:
+        get_signal(symbol)  # validate symbol exists on Binance Futures
+    except Exception:
+        await update.message.reply_text(f"Symbol {symbol} not found on Binance Futures.")
+        return
+    state["symbols"].append(symbol)
+    save_state(state)
+    await update.message.reply_text(f"Added {symbol} to watchlist.")
+
+
+async def cmd_remove(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usage: /remove SYMBOL  e.g. /remove ETHUSDT")
+        return
+    symbol = context.args[0].upper()
+    state = load_state()
+    if symbol not in state["symbols"]:
+        await update.message.reply_text(f"{symbol} is not in the watchlist.")
+        return
+    state["symbols"].remove(symbol)
+    save_state(state)
+    await update.message.reply_text(f"Removed {symbol} from watchlist.")
+
+
+async def cmd_pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    state = load_state()
+    state["paused"] = True
+    save_state(state)
+    await update.message.reply_text("⏸ Scheduler paused. Use /resume to restart.")
+
+
+async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    state = load_state()
+    state["paused"] = False
+    save_state(state)
+    await update.message.reply_text("▶ Scheduler resumed.")
+
+
+async def cmd_interval(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text("Usage: /interval MINUTES  e.g. /interval 30")
+        return
+    minutes = int(context.args[0])
+    if minutes < 5:
+        await update.message.reply_text("Interval must be at least 5 minutes.")
+        return
+    state = load_state()
+    state["interval"] = minutes
+    save_state(state)
+    # reschedule the running job
+    # scheduler_job is defined in Task 4
+    for job in context.job_queue.get_jobs_by_name("scheduler"):
+        job.schedule_removal()
+    context.job_queue.run_repeating(
+        scheduler_job, interval=minutes * 60, first=minutes * 60, name="scheduler"
+    )
+    await update.message.reply_text(f"Interval set to {minutes} minutes. Takes effect now.")
+
+
 def main():
     state = load_state()
     save_state(state)  # ensure state.json exists
@@ -49,6 +131,12 @@ def main():
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("list", cmd_list))
+    app.add_handler(CommandHandler("signal", cmd_signal))
+    app.add_handler(CommandHandler("add", cmd_add))
+    app.add_handler(CommandHandler("remove", cmd_remove))
+    app.add_handler(CommandHandler("pause", cmd_pause))
+    app.add_handler(CommandHandler("resume", cmd_resume))
+    app.add_handler(CommandHandler("interval", cmd_interval))
 
     print("Bot started. Press Ctrl+C to stop.")
     app.run_polling()
