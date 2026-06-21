@@ -149,6 +149,9 @@ async def cmd_signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_signal_quick(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     state = load_state()
+    if not args and not state["symbols"]:
+        await update.message.reply_text("No symbols in watchlist. Use /add SYMBOL first.")
+        return
     symbol = args[0].upper() if args else state["symbols"][0]
     await update.message.reply_text(f"⚡ Fetching quick signal for {symbol}...")
     try:
