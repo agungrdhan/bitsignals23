@@ -5,10 +5,16 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 from run import get_signal, format_telegram_message
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 logging.basicConfig(level=logging.INFO)
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "TELEGRAM_TOKEN_REDACTED")
-CHAT_ID = os.environ.get("CHAT_ID", "1697248403")
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
+CHAT_ID = os.environ["CHAT_ID"]
 STATE_FILE = "state.json"
 DEFAULT_STATE = {"symbols": ["BTCUSDT"], "interval": 60, "paused": False}
 
@@ -146,11 +152,10 @@ async def cmd_interval(update: Update, context: ContextTypes.DEFAULT_TYPE):
     state["interval"] = minutes
     save_state(state)
     # reschedule the running job
-    # scheduler_job is defined in Task 4
     for job in context.job_queue.get_jobs_by_name("scheduler"):
         job.schedule_removal()
     context.job_queue.run_repeating(
-        scheduler_job, interval=minutes * 60, first=minutes * 60, name="scheduler"
+        scheduler_job, interval=minutes * 60, first=10, name="scheduler"
     )
     await update.message.reply_text(f"Interval set to {minutes} minutes. Takes effect now.")
 
