@@ -14,7 +14,7 @@ except ImportError:
 logging.basicConfig(level=logging.INFO)
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
-CHAT_ID = os.environ["CHAT_ID"]
+CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 STATE_FILE = "state.json"
 DEFAULT_STATE = {"symbols": ["BTCUSDT"], "interval": 60, "paused": False}
 
@@ -155,7 +155,7 @@ async def cmd_interval(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for job in context.job_queue.get_jobs_by_name("scheduler"):
         job.schedule_removal()
     context.job_queue.run_repeating(
-        scheduler_job, interval=minutes * 60, first=10, name="scheduler"
+        scheduler_job, interval=minutes * 60, first=minutes * 60, name="scheduler"
     )
     await update.message.reply_text(f"Interval set to {minutes} minutes. Takes effect now.")
 
@@ -177,7 +177,7 @@ def main():
     app.job_queue.run_repeating(
         scheduler_job,
         interval=state["interval"] * 60,
-        first=10,
+        first=state["interval"] * 60,
         name="scheduler",
     )
 
