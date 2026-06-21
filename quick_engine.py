@@ -59,9 +59,9 @@ def calculate_tp_sl(df_1m, direction):
         "sl_pct":      sl_pct,
         "tp1":         tp1,
         "tp1_pct":     tp1_pct,
-        "tp1_rr":      round(tp1_rr, 1),
+        "tp1_rr":      tp1_rr,
         "tp2":         tp2,
         "tp2_pct":     tp2_pct,
-        "tp2_rr":      round(tp2_rr, 1),
+        "tp2_rr":      tp2_rr,
         "atr_fallback": atr_fallback,
     }
