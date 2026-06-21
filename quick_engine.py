@@ -10,13 +10,19 @@ def calculate_tp_sl(df_1m, direction):
     highs, lows = ind.fractal_levels(df_1m)
     sup, res, _, _ = ind.nearest_sr(df_1m)
     atr_val = ind.atr(df_1m).iloc[-1]
-    atr_fallback = False
+    sl_atr = False
+    tp1_atr = False
+    tp2_atr = False
 
     if direction == "LONG":
         sl = sup if sup else entry - atr_val
         if not sup:
-            atr_fallback = True
+            sl_atr = True
         sl_dist = entry - sl
+        if sl_dist <= 0:
+            sl = entry - atr_val
+            sl_dist = atr_val
+            sl_atr = True
         min_tp1 = entry + 1.5 * sl_dist
         res_above = sorted(x for x in highs if x > entry)
         tp1_struct = res_above[0] if res_above else None
@@ -24,9 +30,13 @@ def calculate_tp_sl(df_1m, direction):
             tp1 = tp1_struct
         else:
             tp1 = min_tp1
-            atr_fallback = True
+            tp1_atr = True
         tp2_cands = [x for x in highs if x > tp1]
-        tp2 = min(tp2_cands) if tp2_cands else tp1 + sl_dist
+        if tp2_cands:
+            tp2 = min(tp2_cands)
+        else:
+            tp2 = tp1 + sl_dist
+            tp2_atr = True
         tp1_rr = (tp1 - entry) / sl_dist
         tp2_rr = (tp2 - entry) / sl_dist
         sl_pct  = (sl  - entry) / entry * 100
@@ -35,8 +45,12 @@ def calculate_tp_sl(df_1m, direction):
     else:  # SHORT
         sl = res if res else entry + atr_val
         if not res:
-            atr_fallback = True
+            sl_atr = True
         sl_dist = sl - entry
+        if sl_dist <= 0:
+            sl = entry + atr_val
+            sl_dist = atr_val
+            sl_atr = True
         min_tp1 = entry - 1.5 * sl_dist
         sup_below = sorted((x for x in lows if x < entry), reverse=True)
         tp1_struct = sup_below[0] if sup_below else None
@@ -44,9 +58,13 @@ def calculate_tp_sl(df_1m, direction):
             tp1 = tp1_struct
         else:
             tp1 = min_tp1
-            atr_fallback = True
+            tp1_atr = True
         tp2_cands = [x for x in lows if x < tp1]
-        tp2 = max(tp2_cands) if tp2_cands else tp1 - sl_dist
+        if tp2_cands:
+            tp2 = max(tp2_cands)
+        else:
+            tp2 = tp1 - sl_dist
+            tp2_atr = True
         tp1_rr = (entry - tp1) / sl_dist
         tp2_rr = (entry - tp2) / sl_dist
         sl_pct  = (sl  - entry) / entry * 100
@@ -54,16 +72,18 @@ def calculate_tp_sl(df_1m, direction):
         tp2_pct = (tp2 - entry) / entry * 100
 
     return {
-        "entry":       entry,
-        "sl":          sl,
-        "sl_pct":      sl_pct,
-        "tp1":         tp1,
-        "tp1_pct":     tp1_pct,
-        "tp1_rr":      tp1_rr,
-        "tp2":         tp2,
-        "tp2_pct":     tp2_pct,
-        "tp2_rr":      tp2_rr,
-        "atr_fallback": atr_fallback,
+        "entry":   entry,
+        "sl":      sl,
+        "sl_pct":  sl_pct,
+        "tp1":     tp1,
+        "tp1_pct": tp1_pct,
+        "tp1_rr":  tp1_rr,
+        "tp2":     tp2,
+        "tp2_pct": tp2_pct,
+        "tp2_rr":  tp2_rr,
+        "sl_atr":  sl_atr,
+        "tp1_atr": tp1_atr,
+        "tp2_atr": tp2_atr,
     }
 
 
@@ -96,7 +116,7 @@ def get_quick_signal(symbol):
 
     rep = full_report(
         {"H4": results["H4"], "H1": results["H1"], "M15": results["30m"]},
-        primary="H1",
+        primary="M15",
         funding_rate=funding,
     )
     confidence = rep["confidence"]
@@ -130,7 +150,9 @@ def format_quick_message(symbol, result):
     tm    = result["trend_meter"]
     tps   = result["tp_sl"]
     sc    = result["tf_scores"]
-    fallback = " (ATR est.)" if tps["atr_fallback"] else ""
+    sl_note  = " (ATR est.)" if tps.get("sl_atr")  else ""
+    tp1_note = " (ATR est.)" if tps.get("tp1_atr") else ""
+    tp2_note = " (ATR est.)" if tps.get("tp2_atr") else ""
 
     def tf_dir(score):
         return "LONG" if score > 0.05 else "SHORT" if score < -0.05 else "FLAT"
@@ -151,9 +173,9 @@ def format_quick_message(symbol, result):
         f"30m : {tf_dir(sc['30m']['score'])}  ({sc['30m']['score']:+.2f})  — setup confirmed",
         f"1m  : {tf_dir(sc['1m']['score'])}  ({sc['1m']['score']:+.2f})  — trigger active",
         "",
-        f"SL:  {tps['sl']:,.0f}  ({tps['sl_pct']:+.2f}%){fallback}",
-        f"TP1: {tps['tp1']:,.0f}  ({tps['tp1_pct']:+.2f}%)  RR {tps['tp1_rr']:.1f}{fallback}",
-        f"TP2: {tps['tp2']:,.0f}  ({tps['tp2_pct']:+.2f}%)  RR {tps['tp2_rr']:.1f}{fallback}",
+        f"SL:  {tps['sl']:,.0f}  ({tps['sl_pct']:+.2f}%){sl_note}",
+        f"TP1: {tps['tp1']:,.0f}  ({tps['tp1_pct']:+.2f}%)  RR {tps['tp1_rr']:.1f}{tp1_note}",
+        f"TP2: {tps['tp2']:,.0f}  ({tps['tp2_pct']:+.2f}%)  RR {tps['tp2_rr']:.1f}{tp2_note}",
         "",
         f"Regime: {result['regime']}",
         f"Manip Risk: {result['manip_risk']}/100",
