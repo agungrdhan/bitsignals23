@@ -42,6 +42,37 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(symbols)
 
 
+async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
+    state = load_state()
+    if state["paused"]:
+        return
+    for symbol in state["symbols"]:
+        try:
+            r = get_signal(symbol)
+            rep = r["rep"]
+            direction = rep["direction"]
+            confidence = rep["confidence"]
+
+            prefix = ""
+            prev = last_known.get(symbol)
+            if prev:
+                dir_changed = prev["direction"] != direction
+                conf_delta = abs(prev["confidence"] - confidence) >= 15
+                if dir_changed or conf_delta:
+                    prefix = "⚡ SIGNAL CHANGE"
+
+            last_known[symbol] = {"direction": direction, "confidence": confidence}
+
+            msg = format_telegram_message(
+                r["symbol"], rep, r["tf_results"], r["funding"], prefix=prefix
+            )
+            await context.bot.send_message(chat_id=CHAT_ID, text=msg, parse_mode="HTML")
+        except Exception as e:
+            await context.bot.send_message(
+                chat_id=CHAT_ID, text=f"Error fetching {symbol}: {e}"
+            )
+
+
 async def cmd_signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     state = load_state()
@@ -137,6 +168,13 @@ def main():
     app.add_handler(CommandHandler("pause", cmd_pause))
     app.add_handler(CommandHandler("resume", cmd_resume))
     app.add_handler(CommandHandler("interval", cmd_interval))
+
+    app.job_queue.run_repeating(
+        scheduler_job,
+        interval=state["interval"] * 60,
+        first=10,
+        name="scheduler",
+    )
 
     print("Bot started. Press Ctrl+C to stop.")
     app.run_polling()
