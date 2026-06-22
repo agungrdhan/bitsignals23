@@ -21,6 +21,7 @@ WARMUP          = 300    # bars needed to warm up indicators before first signal
 MIN_CONF        = 60     # same threshold as the live bot
 MAX_BARS_FWD    = 96     # max 96 M15 bars (24h) to find TP/SL before timeout
 FETCH_LIMIT     = 3000   # ~6 months of M15 bars
+FETCH_LIMIT_D1  = 500    # ~2 years of D1 bars (indicators need 200+ bars)
 EVAL_EVERY      = 4      # check for signal every N M15 bars (4 = every H1 close)
 
 
@@ -39,6 +40,7 @@ def run_backtest():
     m15_all = fetch_all(SYMBOL, "M15", FETCH_LIMIT)
     h1_all  = fetch_all(SYMBOL, "H1",  FETCH_LIMIT)
     h4_all  = fetch_all(SYMBOL, "H4",  FETCH_LIMIT)
+    d1_all  = fetch_all(SYMBOL, "D1",  FETCH_LIMIT_D1)
 
     start_dt = m15_all.index[0].strftime("%Y-%m-%d")
     end_dt   = m15_all.index[-1].strftime("%Y-%m-%d")
@@ -56,8 +58,9 @@ def run_backtest():
         m15 = m15_all.iloc[max(0, i - 299): i + 1]
         h1  = h1_all[h1_all.index <= current_time].iloc[-300:]
         h4  = h4_all[h4_all.index <= current_time].iloc[-300:]
+        d1  = d1_all[d1_all.index <= current_time].iloc[-300:]
 
-        if len(m15) < 100 or len(h1) < 30 or len(h4) < 10:
+        if len(m15) < 100 or len(h1) < 30 or len(h4) < 10 or len(d1) < 50:
             i += EVAL_EVERY
             continue
 
@@ -68,6 +71,7 @@ def run_backtest():
 
         try:
             tf_results = {
+                "D1":  analyze_timeframe(d1,  funding_rate=None),
                 "H4":  analyze_timeframe(h4,  funding_rate=None),
                 "H1":  analyze_timeframe(h1,  funding_rate=None),
                 "M15": analyze_timeframe(m15, funding_rate=None),

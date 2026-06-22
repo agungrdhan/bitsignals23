@@ -34,6 +34,7 @@ GOLD_FAMILY_WEIGHT = {
 }
 
 TF_MAP = {
+    "D1":  mt5.TIMEFRAME_D1,
     "H4":  mt5.TIMEFRAME_H4,
     "H1":  mt5.TIMEFRAME_H1,
     "M15": mt5.TIMEFRAME_M15,
@@ -93,7 +94,9 @@ def fetch_mt5_klines(symbol, tf_name, limit=300):
 def _gold_full_report(tf_results, primary="M15", df_m15=None):
     """
     Scores M15 with gold-specific weights then blends in price action (20%).
-    H4 trend filter: suppress when H4 direction conflicts with M15.
+    Filter chain (outermost wins):
+      D1 trend filter — suppress if D1 has clear direction opposing M15
+      H4 trend filter — suppress if H4 has clear direction opposing M15
 
     Engine families (80%): GOLD_FAMILY_WEIGHT applied to analyze_timeframe results.
     Price action (20%)  : FVG, Order Block, BOS/CHoCH, Equal liq, Inside Bar.
@@ -108,11 +111,22 @@ def _gold_full_report(tf_results, primary="M15", df_m15=None):
     # H4 trend filter — re-score H4 with gold weights (no PA on H4)
     h4 = tf_results.get("H4")
     if h4 and abs(gold_score) > 0:
-        h4_gold_score = sum(h4["family_scores"][f] * GOLD_FAMILY_WEIGHT[f] for f in GOLD_FAMILY_WEIGHT)
+        h4_gold_score    = sum(h4["family_scores"][f] * GOLD_FAMILY_WEIGHT[f] for f in GOLD_FAMILY_WEIGHT)
         h4_has_direction = abs(h4_gold_score) > 0.05
         h4_agrees        = (gold_score * h4_gold_score) > 0
         if h4_has_direction and not h4_agrees:
-            gold_score = 0  # suppress — H4 and M15 conflict
+            gold_score = 0
+            pa_score   = 0.0
+
+    # D1 trend filter — daily bias must not conflict with the trade direction.
+    # Threshold 0.08 (vs H4's 0.05): D1 must show a clear trend before suppressing.
+    d1 = tf_results.get("D1")
+    if d1 and abs(gold_score) > 0:
+        d1_gold_score    = sum(d1["family_scores"][f] * GOLD_FAMILY_WEIGHT[f] for f in GOLD_FAMILY_WEIGHT)
+        d1_has_direction = abs(d1_gold_score) > 0.08
+        d1_agrees        = (gold_score * d1_gold_score) > 0
+        if d1_has_direction and not d1_agrees:
+            gold_score = 0
             pa_score   = 0.0
 
     direction  = "LONG" if gold_score > 0 else "SHORT" if gold_score < 0 else "NEUTRAL"
@@ -271,7 +285,7 @@ def get_mt5_signal(symbol):
             "Wait for London open."
         )
     dfs, tf_results = {}, {}
-    for tf in ["H4", "H1", "M15"]:
+    for tf in ["D1", "H4", "H1", "M15"]:
         dfs[tf] = fetch_mt5_klines(symbol, tf)
         tf_results[tf] = analyze_timeframe(dfs[tf], funding_rate=None)
 
@@ -303,7 +317,7 @@ def get_mt5_quick_signal(symbol):
             "Wait for London open."
         )
     dfs, results = {}, {}
-    for tf in ["H4", "H1", "M15", "1m"]:
+    for tf in ["D1", "H4", "H1", "M15", "1m"]:
         dfs[tf]     = fetch_mt5_klines(symbol, tf)
         results[tf] = analyze_timeframe(dfs[tf], funding_rate=None)
 
@@ -319,7 +333,7 @@ def get_mt5_quick_signal(symbol):
     trend     = _trend_meter(results["H4"], results["H1"], dfs["H4"])
 
     rep        = _gold_full_report(
-        tf_results={"H4": results["H4"], "H1": results["H1"], "M15": results["M15"]},
+        tf_results={"D1": results["D1"], "H4": results["H4"], "H1": results["H1"], "M15": results["M15"]},
         primary="M15", df_m15=dfs["M15"]
     )
     confidence = rep["confidence"]
