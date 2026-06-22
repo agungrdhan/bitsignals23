@@ -97,24 +97,36 @@ def run_backtest():
         outcome   = "TIMEOUT"
         bars_held = MAX_BARS_FWD
 
+        # Breakeven stop: 1× SL distance in our favour → move SL to entry
+        sl_dist      = abs(sl - entry)
+        be_trigger   = entry - sl_dist if direction == "SHORT" else entry + sl_dist
+        at_breakeven = False
+        active_sl    = sl
+
         for j in range(i + 1, min(i + 1 + MAX_BARS_FWD, len(m15_all))):
             bar = m15_all.iloc[j]
             if direction == "LONG":
-                if bar["low"] <= sl:
-                    outcome, bars_held = "LOSS", j - i
+                if not at_breakeven and bar["high"] >= be_trigger:
+                    at_breakeven = True
+                    active_sl    = entry
+                if bar["low"] <= active_sl:
+                    outcome, bars_held = ("SCRATCH" if at_breakeven else "LOSS"), j - i
                     break
                 if bar["high"] >= tp1:
                     outcome, bars_held = "WIN", j - i
                     break
             else:  # SHORT
-                if bar["high"] >= sl:
-                    outcome, bars_held = "LOSS", j - i
+                if not at_breakeven and bar["low"] <= be_trigger:
+                    at_breakeven = True
+                    active_sl    = entry
+                if bar["high"] >= active_sl:
+                    outcome, bars_held = ("SCRATCH" if at_breakeven else "LOSS"), j - i
                     break
                 if bar["low"] <= tp1:
                     outcome, bars_held = "WIN", j - i
                     break
 
-        icon = "W" if outcome == "WIN" else "L" if outcome == "LOSS" else "T"
+        icon = "W" if outcome == "WIN" else "L" if outcome == "LOSS" else "S" if outcome == "SCRATCH" else "T"
         print(f"  {icon} {current_time.strftime('%Y-%m-%d %H:%M')}  {direction:5s}  "
               f"{conf:.0f}%  {outcome:7s}  {bars_held:2d}bars  RR {tp1_rr:.1f}  "
               f"entry={entry:,.2f}  sl={sl:,.2f}  tp={tp1:,.2f}")
@@ -144,14 +156,16 @@ if __name__ == "__main__":
     if not trades:
         print("No trades generated — try lowering MIN_CONF or increasing FETCH_LIMIT.")
     else:
-        df     = pd.DataFrame(trades)
-        wins   = (df["outcome"] == "WIN").sum()
-        losses = (df["outcome"] == "LOSS").sum()
-        timeouts = (df["outcome"] == "TIMEOUT").sum()
-        decided  = wins + losses
+        df       = pd.DataFrame(trades)
+        wins     = (df["outcome"] == "WIN").sum()
+        losses   = (df["outcome"] == "LOSS").sum()
+        scratches = (df["outcome"] == "SCRATCH").sum()
+        timeouts  = (df["outcome"] == "TIMEOUT").sum()
+        decided   = wins + losses  # scratches & timeouts excluded from WR
 
         win_rate      = wins / decided * 100 if decided else 0
-        avg_rr        = df[df["outcome"] != "TIMEOUT"]["rr"].mean()
+        decided_df    = df[df["outcome"].isin(["WIN", "LOSS"])]
+        avg_rr        = decided_df["rr"].mean()
         profit_factor = (wins * avg_rr) / losses if losses > 0 else float("inf")
         avg_hold      = df["bars_held"].mean() * 15  # in minutes
         avg_conf      = df["confidence"].mean()
@@ -170,6 +184,7 @@ if __name__ == "__main__":
         print(f"  Total signals   : {len(df)}")
         print(f"  Wins            : {wins}")
         print(f"  Losses          : {losses}")
+        print(f"  Scratches (BE)  : {scratches}  (excluded from win rate)")
         print(f"  Timeouts (24h)  : {timeouts}  (excluded from win rate)")
         print(f"  Win Rate        : {win_rate:.1f}%")
         print(f"  Avg RR (TP1)    : {avg_rr:.2f}")
