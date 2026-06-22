@@ -163,6 +163,70 @@ def mfi(df, n=14):
     return (100 - 100 / (1 + mr)).iloc[-1]
 
 
+def rsi_divergence(df, rsi_n=14, swing_n=3, lookback=50):
+    """
+    Regular RSI divergence between price swing pivots.
+    Bearish: price HH but RSI LH → exhaustion SHORT signal (-0.75)
+    Bullish: price LL but RSI HL → exhaustion LONG signal  (+0.75)
+
+    swing_n : bars each side required to confirm a local pivot
+    lookback: bars to search for swing pairs
+    """
+    closes = df["close"].values
+    highs  = df["high"].values
+    lows   = df["low"].values
+    n      = len(df)
+
+    if n < rsi_n + lookback + swing_n:
+        return 0.0, "No RSI divergence"
+
+    # Wilder EMA RSI series
+    delta  = np.diff(closes)
+    gains  = np.where(delta > 0, delta, 0.0)
+    losses = np.where(delta < 0, -delta, 0.0)
+    alpha  = 1.0 / rsi_n
+    avg_g  = np.zeros(n)
+    avg_l  = np.zeros(n)
+    avg_g[rsi_n] = gains[:rsi_n].mean()
+    avg_l[rsi_n] = losses[:rsi_n].mean()
+    for i in range(rsi_n + 1, n):
+        avg_g[i] = alpha * gains[i - 1] + (1 - alpha) * avg_g[i - 1]
+        avg_l[i] = alpha * losses[i - 1] + (1 - alpha) * avg_l[i - 1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rs = np.where(avg_l > 0, avg_g / avg_l, 100.0)
+    rsi_s = 100 - 100 / (1 + rs)
+    rsi_s[:rsi_n] = 50
+
+    # Pivot search window — need swing_n bars confirmed after each pivot
+    s_start = max(rsi_n + swing_n, n - lookback)
+    s_end   = n - swing_n - 1
+
+    swing_highs, swing_lows = [], []
+    for i in range(s_start, s_end + 1):
+        window_h = highs[i - swing_n : i + swing_n + 1]
+        window_l = lows[i  - swing_n : i + swing_n + 1]
+        if highs[i] == window_h.max():
+            swing_highs.append(i)
+        if lows[i] == window_l.min():
+            swing_lows.append(i)
+
+    # Bearish divergence: price makes higher high, RSI makes lower high
+    if len(swing_highs) >= 2:
+        sh_prev, sh_curr = swing_highs[-2], swing_highs[-1]
+        if highs[sh_curr] > highs[sh_prev] and rsi_s[sh_curr] < rsi_s[sh_prev]:
+            gap = rsi_s[sh_prev] - rsi_s[sh_curr]
+            return -0.75, f"Bearish RSI div — price HH, RSI -{gap:.1f}pts"
+
+    # Bullish divergence: price makes lower low, RSI makes higher low
+    if len(swing_lows) >= 2:
+        sl_prev, sl_curr = swing_lows[-2], swing_lows[-1]
+        if lows[sl_curr] < lows[sl_prev] and rsi_s[sl_curr] > rsi_s[sl_prev]:
+            gap = rsi_s[sl_curr] - rsi_s[sl_prev]
+            return 0.75, f"Bullish RSI div — price LL, RSI +{gap:.1f}pts"
+
+    return 0.0, "No RSI divergence"
+
+
 # ----------------------------------------------------------------------
 # VOLATILITY family
 # ----------------------------------------------------------------------

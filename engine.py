@@ -19,7 +19,7 @@ import manipulation as manip
 # Per-indicator weights *within* their family. Tune from your own backtests.
 WEIGHTS = {
     "trend":      {"ema_stack": 2.0, "macd": 1.0, "adx": 1.5, "supertrend": 1.5, "ichimoku": 1.0},
-    "momentum":   {"rsi": 1.0, "stochrsi": 0.8, "cci": 0.7, "williams": 0.6, "roc": 0.6, "mfi": 0.9},
+    "momentum":   {"rsi": 1.0, "stochrsi": 0.8, "cci": 0.7, "williams": 0.6, "roc": 0.6, "mfi": 0.9, "rsi_div": 0.9},
     "volatility": {"bbands": 0.8, "keltner": 0.8, "squeeze": 1.2},
     "volume":     {"obv": 1.2, "cvd": 1.0, "vwap": 1.0, "vol_spike": 0.6},
     "structure":  {"sr": 1.5, "hhll": 1.5},
@@ -69,6 +69,10 @@ def analyze_timeframe(df, funding_rate=None):
     reasons["momentum"].append(f"ROC {roc:+.1f}%")
     m = ind.mfi(df); mv = 1 if m < 20 else -1 if m > 80 else (m - 50) / 50
     votes["momentum"]["mfi"] = mv * w["momentum"]["mfi"]; reasons["momentum"].append(f"MFI {m:.0f}")
+    div_s, div_note = ind.rsi_divergence(df)
+    votes["momentum"]["rsi_div"] = div_s * w["momentum"]["rsi_div"]
+    if div_s != 0.0:
+        reasons["momentum"].append(div_note)
 
     # ---- VOLATILITY ----
     pctb, width   = ind.bollinger(df)
