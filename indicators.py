@@ -251,51 +251,56 @@ def bb_squeeze_breakout(df, n=20, lookback=8):
     return -1, f"Squeeze breakout DOWN (price below mid {pivot:.2f})"
 
 
-def bb_consecutive_walk(df, n=20, min_walk=3, lookback=15):
+def bb_consecutive_walk(df, n=20, min_walk=4, lookback=15):
     """
-    Counts how many of the MOST RECENT bars close at or outside the same band
-    without interruption. Only a consecutive run qualifies as a walk.
+    Counts how many of the MOST RECENT bars touch or exceed the same band
+    without interruption. Any part of the candle counts — body OR wick,
+    bullish OR bearish candle.
 
-    3 consecutive closes at/outside the upper band → Strong Bullish (continuation)
-    3 consecutive closes at/outside the lower band → Strong Bearish (continuation)
+    Touch condition:
+      Upper band walk: bar HIGH >= upper band  (wick or body at/above band)
+      Lower band walk: bar LOW  <= lower band  (wick or body at/below band)
+
+    4+ consecutive touches → Strong Bullish (upper) / Strong Bearish (lower)
 
     Score scales with streak length:
-      3 closes = 0.70,  4 = 0.80,  5 = 0.90,  6+ = 1.00
+      4 = 0.80,  5 = 0.90,  6+ = 1.00
 
     Returns: (score: float in [-1, 1], note: str)
     """
     if len(df) < n + min_walk:
         return 0.0, "Insufficient data"
 
-    cls  = df["close"].values
-    ma   = df["close"].rolling(n).mean().values
-    sd   = df["close"].rolling(n).std().values
-    bb_u = ma + 2 * sd
-    bb_l = ma - 2 * sd
+    highs = df["high"].values
+    lows  = df["low"].values
+    ma    = df["close"].rolling(n).mean().values
+    sd    = df["close"].rolling(n).std().values
+    bb_u  = ma + 2 * sd
+    bb_l  = ma - 2 * sd
     n_bars = len(df)
 
-    # Walk from the current bar backwards — stop at the first bar that breaks the run
+    # Walk from current bar backwards — stop at first bar that breaks the run
     consec_above = 0
     for i in range(n_bars - 1, max(n_bars - lookback - 1, n - 1), -1):
-        if cls[i] >= bb_u[i]:
+        if highs[i] >= bb_u[i]:   # any part of candle touches/exceeds upper band
             consec_above += 1
         else:
             break
 
     consec_below = 0
     for i in range(n_bars - 1, max(n_bars - lookback - 1, n - 1), -1):
-        if cls[i] <= bb_l[i]:
+        if lows[i] <= bb_l[i]:    # any part of candle touches/exceeds lower band
             consec_below += 1
         else:
             break
 
     if consec_above >= min_walk:
         score = min(0.4 + consec_above * 0.1, 1.0)
-        return score, f"Walking upper BB — {consec_above} consecutive closes (Strong Bullish)"
+        return score, f"Walking upper BB — {consec_above} consecutive candles (Strong Bullish)"
 
     if consec_below >= min_walk:
         score = min(0.4 + consec_below * 0.1, 1.0)
-        return -score, f"Walking lower BB — {consec_below} consecutive closes (Strong Bearish)"
+        return -score, f"Walking lower BB — {consec_below} consecutive candles (Strong Bearish)"
 
     return 0.0, "No band walk"
 
