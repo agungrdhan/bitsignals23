@@ -1,5 +1,7 @@
 import html
 import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 import pandas as pd
 import indicators as ind
 from engine import analyze_timeframe, full_report
@@ -10,7 +12,7 @@ TF_MAP = {"H4": "4h", "H1": "1h", "M15": "15m"}
 
 def fetch_klines(symbol, interval, limit=300):
     url = f"{FAPI}/fapi/v1/klines"
-    r = requests.get(url, params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=10)
+    r = requests.get(url, params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=10, verify=False)
     r.raise_for_status()
     cols = ["open_time", "open", "high", "low", "close", "volume", "close_time",
             "qav", "trades", "tbbav", "tbqav", "ignore"]
@@ -23,7 +25,7 @@ def fetch_klines(symbol, interval, limit=300):
 
 def fetch_funding(symbol):
     try:
-        r = requests.get(f"{FAPI}/fapi/v1/premiumIndex", params={"symbol": symbol}, timeout=10)
+        r = requests.get(f"{FAPI}/fapi/v1/premiumIndex", params={"symbol": symbol}, timeout=10, verify=False)
         return float(r.json()["lastFundingRate"]) * 100
     except Exception:
         return None
@@ -48,7 +50,7 @@ def get_signal(symbol):
     }
 
 
-def format_telegram_message(symbol, rep, tf_results, funding, prefix="", tp_sl=None, candle_patterns=None):
+def format_telegram_message(symbol, rep, tf_results, funding, prefix="", tp_sl=None, candle_patterns=None, pa_notes=None):
     arrow = {"LONG": "▲ LONG", "SHORT": "▼ SHORT", "NEUTRAL": "■ NEUTRAL"}[rep["direction"]]
     lines = []
     if prefix:
@@ -91,5 +93,13 @@ def format_telegram_message(symbol, rep, tf_results, funding, prefix="", tp_sl=N
         else:
             pat_line = "Pattern: —"
         lines += ["", pat_line]
+    if pa_notes:
+        active = {k: v for k, v in pa_notes.items() if "No " not in v and "Insufficient" not in v and "Error" not in v}
+        if active:
+            lines.append("")
+            lines.append("Price Action:")
+            labels = {"fvg": "FVG", "ob": "OB ", "bos": "BOS", "eql": "Liq", "ib": "IB "}
+            for k, note in active.items():
+                lines.append(f"  {labels.get(k, k)}: {note}")
     lines += ["", "<i>Not financial advice. Always use a stop.</i>"]
     return "\n".join(lines)

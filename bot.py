@@ -5,6 +5,7 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 from run import get_signal, format_telegram_message
 from quick_engine import get_quick_signal, format_quick_message
+from mt5_data import get_mt5_signal, get_mt5_quick_signal, format_gold_quick_message
 
 try:
     from dotenv import load_dotenv
@@ -21,6 +22,12 @@ DEFAULT_STATE = {"symbols": ["BTCUSDT"], "interval": 5, "paused": False}
 
 last_known: dict = {}
 MIN_CONFIDENCE = 60
+
+CRYPTO_SUFFIXES = ("USDT", "BTC", "ETH", "BNB", "BUSD", "USDC")
+
+
+def _is_mt5_symbol(symbol: str) -> bool:
+    return not any(symbol.endswith(s) for s in CRYPTO_SUFFIXES)
 
 CONFIDENCE_EXPLANATION = (
     "\n\n"
@@ -106,6 +113,10 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "  <code>/signal_eth</code>       — Default signal for ETHUSDT\n"
         "  <code>/signal_quick_eth</code> — Quick scalp signal for ETHUSDT (10-15 min)\n"
         "\n"
+        "<b>Signals — XAUUSD (MT5/Exness)</b>\n"
+        "  <code>/signal_xauusd</code>       — Default signal for XAUUSD\n"
+        "  <code>/signal_quick_xauusd</code> — Quick scalp signal for XAUUSD (10-15 min)\n"
+        "\n"
         "<b>Watchlist</b>\n"
         "  <code>/add SYMBOL</code>    — Add a symbol, e.g. <code>/add SOLUSDT</code>\n"
         "  <code>/remove SYMBOL</code> — Remove a symbol\n"
@@ -145,7 +156,7 @@ async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
         return
     for symbol in state["symbols"]:
         try:
-            r = get_signal(symbol)
+            r = get_mt5_signal(symbol) if _is_mt5_symbol(symbol) else get_signal(symbol)
             rep = r["rep"]
             direction = rep["direction"]
             confidence = rep["confidence"]
@@ -170,7 +181,8 @@ async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
 
             msg = format_telegram_message(
                 r["symbol"], rep, r["tf_results"], r["funding"],
-                prefix=prefix, tp_sl=r.get("tp_sl"), candle_patterns=r.get("candle_patterns")
+                prefix=prefix, tp_sl=r.get("tp_sl"), candle_patterns=r.get("candle_patterns"),
+                pa_notes=r.get("pa_notes"),
             )
             await context.bot.send_message(chat_id=CHAT_ID, text=msg, parse_mode="HTML")
         except Exception as e:
@@ -207,6 +219,61 @@ async def cmd_signal_quick_eth(update: Update, context: ContextTypes.DEFAULT_TYP
     await _do_quick_signal("ETHUSDT", update)
 
 
+async def _do_mt5_signal(symbol: str, update: Update):
+    await update.message.reply_text(f"Fetching {symbol} from MT5...")
+    try:
+        r = get_mt5_signal(symbol)
+        if r["rep"]["confidence"] < MIN_CONFIDENCE:
+            await update.message.reply_text(
+                f"⛔ <b>{symbol}</b> — No signal.\n"
+                f"Confidence <b>{r['rep']['confidence']}%</b> is below the {MIN_CONFIDENCE}% threshold."
+                + CONFIDENCE_EXPLANATION,
+                parse_mode="HTML",
+            )
+            return
+        msg = format_telegram_message(
+            r["symbol"], r["rep"], r["tf_results"], r["funding"],
+            tp_sl=r.get("tp_sl"), candle_patterns=r.get("candle_patterns"),
+            pa_notes=r.get("pa_notes"),
+        )
+        await update.message.reply_text(msg, parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"Error fetching {symbol} from MT5: {e}")
+
+
+async def _do_mt5_quick_signal(symbol: str, update: Update):
+    await update.message.reply_text(f"⚡ Fetching quick MT5 signal for {symbol}...")
+    try:
+        result = get_mt5_quick_signal(symbol)
+        if result.get("suppressed"):
+            reason = result.get("reason", "No clear direction")
+            await update.message.reply_text(
+                f"No clear direction — skipping quick signal.\n({reason})"
+            )
+            return
+        if result["confidence"] < MIN_CONFIDENCE:
+            await update.message.reply_text(
+                f"⛔ <b>{symbol}</b> — No quick signal.\n"
+                f"Confidence <b>{result['confidence']}%</b> is below the {MIN_CONFIDENCE}% threshold."
+                + CONFIDENCE_EXPLANATION,
+                parse_mode="HTML",
+            )
+            return
+        from quick_engine import format_quick_message
+        msg = format_gold_quick_message(result["symbol"], result)
+        await update.message.reply_text(msg, parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"Error fetching quick signal for {symbol} from MT5: {e}")
+
+
+async def cmd_signal_xauusd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _do_mt5_signal("XAUUSDm", update)
+
+
+async def cmd_signal_quick_xauusd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _do_mt5_quick_signal("XAUUSDm", update)
+
+
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         await update.message.reply_text("Usage: /add SYMBOL  e.g. /add ETHUSDT")
@@ -217,9 +284,13 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"{symbol} is already in the watchlist.")
         return
     try:
-        get_signal(symbol)  # validate symbol exists on Binance Futures
-    except Exception:
-        await update.message.reply_text(f"Symbol {symbol} not found on Binance Futures.")
+        if _is_mt5_symbol(symbol):
+            get_mt5_signal(symbol)  # validate symbol exists in MT5
+        else:
+            get_signal(symbol)      # validate symbol exists on Binance Futures
+    except Exception as e:
+        source = "MT5" if _is_mt5_symbol(symbol) else "Binance Futures"
+        await update.message.reply_text(f"Symbol {symbol} not found on {source}: {e}")
         return
     state["symbols"].append(symbol)
     save_state(state)
@@ -287,6 +358,8 @@ def main():
     app.add_handler(CommandHandler("signal_quick", cmd_signal_quick))
     app.add_handler(CommandHandler("signal_quick_btc", cmd_signal_quick_btc))
     app.add_handler(CommandHandler("signal_quick_eth", cmd_signal_quick_eth))
+    app.add_handler(CommandHandler("signal_xauusd", cmd_signal_xauusd))
+    app.add_handler(CommandHandler("signal_quick_xauusd", cmd_signal_quick_xauusd))
     app.add_handler(CommandHandler("add", cmd_add))
     app.add_handler(CommandHandler("remove", cmd_remove))
     app.add_handler(CommandHandler("pause", cmd_pause))
@@ -301,7 +374,7 @@ def main():
     )
 
     print("Bot started. Press Ctrl+C to stop.")
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
