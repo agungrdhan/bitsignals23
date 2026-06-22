@@ -155,7 +155,7 @@ def suggest_duration(primary_tf, regime, p):
     if p["squeeze"]:
         return "Wait for breakout, then 4–24 h", "Volatility compressed — no position until squeeze releases with volume"
     if p["adx"] < 20:
-        return "Avoid / very short (<4 h)", "Choppy range — only fade extremes with small size, no swing"
+        return "Avoid / very short (under 4 h)", "Choppy range — only fade extremes with small size, no swing"
     return "Intraday (4–12 h)", "Moderate conviction — manage actively on M15/H1"
 
 

@@ -17,9 +17,21 @@ logging.basicConfig(level=logging.INFO)
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 STATE_FILE = "state.json"
-DEFAULT_STATE = {"symbols": ["BTCUSDT"], "interval": 60, "paused": False}
+DEFAULT_STATE = {"symbols": ["BTCUSDT"], "interval": 5, "paused": False}
 
 last_known: dict = {}
+MIN_CONFIDENCE = 60
+
+CONFIDENCE_EXPLANATION = (
+    "\n\n"
+    "<b>What is Confidence?</b>\n"
+    "Confidence (0–100%) measures how strongly all indicators agree on a direction — "
+    "trend, momentum, volume, and market structure all vote. Higher = more alignment.\n\n"
+    "<b>Why ≥60%?</b>\n"
+    "Below 60% the indicators are conflicted and the signal is likely noise. "
+    "Waiting for ≥60% filters weak setups and reduces false entries. "
+    "Do not trade below this threshold."
+)
 
 
 def load_state() -> dict:
@@ -34,54 +46,80 @@ def save_state(state: dict) -> None:
         json.dump(state, f, indent=2)
 
 
+async def _do_signal(symbol: str, update: Update):
+    await update.message.reply_text(f"Fetching {symbol}...")
+    try:
+        r = get_signal(symbol)
+        if r["rep"]["confidence"] < MIN_CONFIDENCE:
+            await update.message.reply_text(
+                f"⛔ <b>{symbol}</b> — No signal.\n"
+                f"Confidence <b>{r['rep']['confidence']}%</b> is below the {MIN_CONFIDENCE}% threshold."
+                + CONFIDENCE_EXPLANATION,
+                parse_mode="HTML",
+            )
+            return
+        msg = format_telegram_message(
+            r["symbol"], r["rep"], r["tf_results"], r["funding"],
+            tp_sl=r.get("tp_sl"), candle_patterns=r.get("candle_patterns")
+        )
+        await update.message.reply_text(msg, parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"Error fetching {symbol}: {e}")
+
+
+async def _do_quick_signal(symbol: str, update: Update):
+    await update.message.reply_text(f"⚡ Fetching quick signal for {symbol}...")
+    try:
+        result = get_quick_signal(symbol)
+        if result.get("suppressed"):
+            reason = result.get("reason", "No clear direction")
+            await update.message.reply_text(
+                f"No clear direction — skipping quick signal.\n({reason})"
+            )
+            return
+        if result["confidence"] < MIN_CONFIDENCE:
+            await update.message.reply_text(
+                f"⛔ <b>{symbol}</b> — No quick signal.\n"
+                f"Confidence <b>{result['confidence']}%</b> is below the {MIN_CONFIDENCE}% threshold."
+                + CONFIDENCE_EXPLANATION,
+                parse_mode="HTML",
+            )
+            return
+        msg = format_quick_message(result["symbol"], result)
+        await update.message.reply_text(msg, parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"Error fetching quick signal for {symbol}: {e}")
+
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "<b>📊 Bitsignals Bot — Command Reference</b>\n"
         "\n"
-        "<b>/signal</b>\n"
-        "  Get the latest signal for all watched symbols right now.\n"
-        "  Usage: <code>/signal</code>\n"
+        "<b>Signals — All watchlist symbols</b>\n"
+        "  <code>/signal</code>  — Default signal for all watched symbols\n"
         "\n"
-        "<b>/signal [SYMBOL]</b>\n"
-        "  Get a signal for any specific futures symbol on demand.\n"
-        "  Usage: <code>/signal ETHUSDT</code>\n"
+        "<b>Signals — BTC</b>\n"
+        "  <code>/signal_btc</code>       — Default signal for BTCUSDT\n"
+        "  <code>/signal_quick_btc</code> — Quick scalp signal for BTCUSDT (10-15 min)\n"
         "\n"
-        "<b>/signal_quick [SYMBOL]</b>\n"
-        "  Get a quick scalp signal (10-15 min hold) with TP1/TP2/SL and trend meter.\n"
-        "  Usage: <code>/signal_quick</code> or <code>/signal_quick ETHUSDT</code>\n"
+        "<b>Signals — ETH</b>\n"
+        "  <code>/signal_eth</code>       — Default signal for ETHUSDT\n"
+        "  <code>/signal_quick_eth</code> — Quick scalp signal for ETHUSDT (10-15 min)\n"
         "\n"
-        "<b>/add [SYMBOL]</b>\n"
-        "  Add a symbol to your hourly watchlist.\n"
-        "  Usage: <code>/add SOLUSDT</code>\n"
+        "<b>Watchlist</b>\n"
+        "  <code>/add SYMBOL</code>    — Add a symbol, e.g. <code>/add SOLUSDT</code>\n"
+        "  <code>/remove SYMBOL</code> — Remove a symbol\n"
+        "  <code>/list</code>          — Show all watched symbols\n"
         "\n"
-        "<b>/remove [SYMBOL]</b>\n"
-        "  Remove a symbol from your watchlist.\n"
-        "  Usage: <code>/remove SOLUSDT</code>\n"
+        "<b>Scheduler</b>\n"
+        "  <code>/pause</code>            — Stop auto signals\n"
+        "  <code>/resume</code>           — Resume auto signals\n"
+        "  <code>/interval MINUTES</code> — Set check frequency (min 5), e.g. <code>/interval 10</code>\n"
+        "  <code>/status</code>           — Show running state, interval, and watchlist\n"
         "\n"
-        "<b>/list</b>\n"
-        "  Show all symbols currently on your watchlist.\n"
-        "  Usage: <code>/list</code>\n"
+        "<b>/help</b>  — Show this message\n"
         "\n"
-        "<b>/pause</b>\n"
-        "  Stop the scheduled hourly signals. You can still use /signal manually.\n"
-        "  Usage: <code>/pause</code>\n"
-        "\n"
-        "<b>/resume</b>\n"
-        "  Re-enable scheduled signals after a pause.\n"
-        "  Usage: <code>/resume</code>\n"
-        "\n"
-        "<b>/interval [MINUTES]</b>\n"
-        "  Change how often signals are sent automatically (minimum 5 minutes).\n"
-        "  Usage: <code>/interval 30</code>\n"
-        "\n"
-        "<b>/status</b>\n"
-        "  Show the current bot state: running/paused, interval, and watched symbols.\n"
-        "  Usage: <code>/status</code>\n"
-        "\n"
-        "<b>/help</b>\n"
-        "  Show this message.\n"
-        "\n"
-        "<i>⚡ SIGNAL CHANGE alerts are sent automatically when a symbol's direction flips or confidence shifts by 15%+.</i>"
+        "<i>Auto alerts fire when confidence crosses ≥60%, direction flips, or confidence shifts 15%+.</i>"
     )
     await update.message.reply_text(text, parse_mode="HTML")
 
@@ -112,18 +150,27 @@ async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
             direction = rep["direction"]
             confidence = rep["confidence"]
 
-            prefix = ""
             prev = last_known.get(symbol)
-            if prev:
-                dir_changed = prev["direction"] != direction
-                conf_delta = abs(prev["confidence"] - confidence) >= 15
-                if dir_changed or conf_delta:
-                    prefix = "⚡ SIGNAL CHANGE"
+            prev_conf = prev["confidence"] if prev else None
+            prev_dir = prev["direction"] if prev else None
 
             last_known[symbol] = {"direction": direction, "confidence": confidence}
 
+            if confidence < MIN_CONFIDENCE:
+                continue
+
+            if prev is None or prev_conf < MIN_CONFIDENCE:
+                prefix = "🔔 NEW SIGNAL"
+            elif prev_dir != direction:
+                prefix = "⚡ DIRECTION CHANGE"
+            elif abs(prev_conf - confidence) >= 15:
+                prefix = "⚡ CONFIDENCE SHIFT"
+            else:
+                continue  # same signal, nothing new to report
+
             msg = format_telegram_message(
-                r["symbol"], rep, r["tf_results"], r["funding"], prefix=prefix
+                r["symbol"], rep, r["tf_results"], r["funding"],
+                prefix=prefix, tp_sl=r.get("tp_sl"), candle_patterns=r.get("candle_patterns")
             )
             await context.bot.send_message(chat_id=CHAT_ID, text=msg, parse_mode="HTML")
         except Exception as e:
@@ -133,36 +180,31 @@ async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    args = context.args
     state = load_state()
-    symbols = [args[0].upper()] if args else state["symbols"]
+    symbols = [context.args[0].upper()] if context.args else state["symbols"]
     for symbol in symbols:
-        await update.message.reply_text(f"Fetching {symbol}...")
-        try:
-            r = get_signal(symbol)
-            msg = format_telegram_message(r["symbol"], r["rep"], r["tf_results"], r["funding"])
-            await update.message.reply_text(msg, parse_mode="HTML")
-        except Exception as e:
-            await update.message.reply_text(f"Error fetching {symbol}: {e}")
+        await _do_signal(symbol, update)
+
+
+async def cmd_signal_btc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _do_signal("BTCUSDT", update)
+
+
+async def cmd_signal_eth(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _do_signal("ETHUSDT", update)
 
 
 async def cmd_signal_quick(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    args = context.args
-    state = load_state()
-    symbol = args[0].upper() if args else "BTCUSDT"
-    await update.message.reply_text(f"⚡ Fetching quick signal for {symbol}...")
-    try:
-        result = get_quick_signal(symbol)
-        if result.get("suppressed"):
-            reason = result.get("reason", "No clear direction")
-            await update.message.reply_text(
-                f"No clear direction — skipping quick signal.\n({reason})"
-            )
-            return
-        msg = format_quick_message(result["symbol"], result)
-        await update.message.reply_text(msg, parse_mode="HTML")
-    except Exception as e:
-        await update.message.reply_text(f"Error fetching quick signal for {symbol}: {e}")
+    symbol = context.args[0].upper() if context.args else "BTCUSDT"
+    await _do_quick_signal(symbol, update)
+
+
+async def cmd_signal_quick_btc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _do_quick_signal("BTCUSDT", update)
+
+
+async def cmd_signal_quick_eth(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _do_quick_signal("ETHUSDT", update)
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -186,7 +228,7 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_remove(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
-        await update.message.reply_text("Usage: /remove SYMBOL  e.g. /remove ETHUSDT")
+        await update.message.reply_text("Usage: /remove SYMBOL  e.g. /remove SOLUSDT")
         return
     symbol = context.args[0].upper()
     state = load_state()
@@ -214,7 +256,7 @@ async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_interval(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Usage: /interval MINUTES  e.g. /interval 30")
+        await update.message.reply_text("Usage: /interval MINUTES  e.g. /interval 10")
         return
     minutes = int(context.args[0])
     if minutes < 5:
@@ -223,7 +265,6 @@ async def cmd_interval(update: Update, context: ContextTypes.DEFAULT_TYPE):
     state = load_state()
     state["interval"] = minutes
     save_state(state)
-    # reschedule the running job
     for job in context.job_queue.get_jobs_by_name("scheduler"):
         job.schedule_removal()
     context.job_queue.run_repeating(
@@ -234,14 +275,18 @@ async def cmd_interval(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     state = load_state()
-    save_state(state)  # ensure state.json exists
+    save_state(state)
 
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("list", cmd_list))
     app.add_handler(CommandHandler("signal", cmd_signal))
+    app.add_handler(CommandHandler("signal_btc", cmd_signal_btc))
+    app.add_handler(CommandHandler("signal_eth", cmd_signal_eth))
     app.add_handler(CommandHandler("signal_quick", cmd_signal_quick))
+    app.add_handler(CommandHandler("signal_quick_btc", cmd_signal_quick_btc))
+    app.add_handler(CommandHandler("signal_quick_eth", cmd_signal_quick_eth))
     app.add_handler(CommandHandler("add", cmd_add))
     app.add_handler(CommandHandler("remove", cmd_remove))
     app.add_handler(CommandHandler("pause", cmd_pause))

@@ -2,88 +2,49 @@ import indicators as ind
 from run import fetch_klines, fetch_funding
 from engine import analyze_timeframe, full_report
 
-QTF_MAP = {"H4": "4h", "H1": "1h", "30m": "30m", "1m": "1m"}
+QTF_MAP = {"H4": "4h", "H1": "1h", "30m": "30m", "M15": "15m", "1m": "1m"}
 
 
-def calculate_tp_sl(df_1m, direction):
-    entry = df_1m["close"].iloc[-1]
-    highs, lows = ind.fractal_levels(df_1m)
-    sup, res, _, _ = ind.nearest_sr(df_1m)
-    atr_val = ind.atr(df_1m).iloc[-1]
-    sl_atr = False
-    tp1_atr = False
-    tp2_atr = False
+def calculate_tp_sl(df, direction):
+    entry      = df["close"].iloc[-1]
+    tp_window  = df.iloc[-51:-1]   # 50 candles → TP structural level
+    sl_window  = df.iloc[-6:-1]    # 5 candles  → SL recent low/high
+    hi50       = tp_window["high"].max()
+    lo50       = tp_window["low"].min()
+    lo5        = sl_window["low"].min()
+    hi5        = sl_window["high"].max()
+    atr_val    = ind.atr(df).iloc[-1]
 
     if direction == "LONG":
-        sl = sup if sup else entry - atr_val
-        if not sup:
-            sl_atr = True
-        sl_dist = entry - sl
-        if sl_dist <= 0:
-            sl = entry - atr_val
-            sl_dist = atr_val
-            sl_atr = True
-        min_tp1 = entry + 1.5 * sl_dist
-        res_above = sorted(x for x in highs if x > entry)
-        tp1_struct = res_above[0] if res_above else None
-        if tp1_struct and tp1_struct >= min_tp1:
-            tp1 = tp1_struct
-        else:
-            tp1 = min_tp1
-            tp1_atr = True
-        tp2_cands = [x for x in highs if x > tp1]
-        if tp2_cands:
-            tp2 = min(tp2_cands)
-        else:
-            tp2 = tp1 + sl_dist
-            tp2_atr = True
-        tp1_rr = (tp1 - entry) / sl_dist
-        tp2_rr = (tp2 - entry) / sl_dist
-        sl_pct  = (sl  - entry) / entry * 100
-        tp1_pct = (tp1 - entry) / entry * 100
-        tp2_pct = (tp2 - entry) / entry * 100
+        tp1     = hi50 if entry < hi50 else entry + 1.5 * atr_val
+        sl      = lo5  if entry > lo5  else entry - atr_val
+        tp1_atr = entry >= hi50
+        sl_atr  = entry <= lo5
+        sl_dist = max(entry - sl, 1e-9)
+        tp2     = tp1 + atr_val
+        tp1_rr  = (tp1 - entry) / sl_dist
+        tp2_rr  = (tp2 - entry) / sl_dist
+
     else:  # SHORT
-        sl = res if res else entry + atr_val
-        if not res:
-            sl_atr = True
-        sl_dist = sl - entry
-        if sl_dist <= 0:
-            sl = entry + atr_val
-            sl_dist = atr_val
-            sl_atr = True
-        min_tp1 = entry - 1.5 * sl_dist
-        sup_below = sorted((x for x in lows if x < entry), reverse=True)
-        tp1_struct = sup_below[0] if sup_below else None
-        if tp1_struct and tp1_struct <= min_tp1:
-            tp1 = tp1_struct
-        else:
-            tp1 = min_tp1
-            tp1_atr = True
-        tp2_cands = [x for x in lows if x < tp1]
-        if tp2_cands:
-            tp2 = max(tp2_cands)
-        else:
-            tp2 = tp1 - sl_dist
-            tp2_atr = True
-        tp1_rr = (entry - tp1) / sl_dist
-        tp2_rr = (entry - tp2) / sl_dist
-        sl_pct  = (sl  - entry) / entry * 100
-        tp1_pct = (tp1 - entry) / entry * 100
-        tp2_pct = (tp2 - entry) / entry * 100
+        tp1     = lo50 if entry > lo50 else entry - 1.5 * atr_val
+        sl      = hi5  if entry < hi5  else entry + atr_val
+        tp1_atr = entry <= lo50
+        sl_atr  = entry >= hi5
+        sl_dist = max(sl - entry, 1e-9)
+        tp2     = tp1 - atr_val
+        tp1_rr  = (entry - tp1) / sl_dist
+        tp2_rr  = (entry - tp2) / sl_dist
+
+    sl_pct  = (sl  - entry) / entry * 100
+    tp1_pct = (tp1 - entry) / entry * 100
+    tp2_pct = (tp2 - entry) / entry * 100
 
     return {
-        "entry":   entry,
-        "sl":      sl,
-        "sl_pct":  sl_pct,
-        "tp1":     tp1,
-        "tp1_pct": tp1_pct,
-        "tp1_rr":  tp1_rr,
-        "tp2":     tp2,
-        "tp2_pct": tp2_pct,
-        "tp2_rr":  tp2_rr,
-        "sl_atr":  sl_atr,
-        "tp1_atr": tp1_atr,
-        "tp2_atr": tp2_atr,
+        "entry":  entry,
+        "sl":     sl,   "sl_pct":  sl_pct,
+        "tp1":    tp1,  "tp1_pct": tp1_pct,  "tp1_rr": tp1_rr,
+        "tp2":    tp2,  "tp2_pct": tp2_pct,  "tp2_rr": tp2_rr,
+        "sl_atr": sl_atr,  "tp1_atr": tp1_atr,  "tp2_atr": False,
     }
 
 
@@ -123,7 +84,8 @@ def get_quick_signal(symbol):
     if trend["strength"] == "WEAK":
         confidence = round(max(confidence - 10, 0), 1)
 
-    tp_sl = calculate_tp_sl(dfs["1m"], direction)
+    tp_sl = calculate_tp_sl(dfs["M15"], direction)
+    patterns, pattern_signal = ind.candle_patterns(dfs["M15"], direction=direction)
 
     return {
         "symbol":      symbol,
@@ -136,7 +98,8 @@ def get_quick_signal(symbol):
             "30m": {"score": results["30m"]["score"]},
             "1m":  {"score": results["1m"]["score"]},
         },
-        "tp_sl":       tp_sl,
+        "tp_sl":          tp_sl,
+        "candle_patterns": {"detected": patterns, "signal": pattern_signal},
         "regime":      rep["regime"],
         "manip_risk":  rep["manip_risk"],
         "manip_flags": rep["manip_flags"],
@@ -167,15 +130,27 @@ def format_quick_message(symbol, result):
         lines.append("⚠ Low conviction — consider skipping")
     if result["manip_risk"] > 50:
         lines.append("⚠ High manipulation risk")
+    pats = result.get("candle_patterns", {})
+    detected = pats.get("detected", [])
+    pat_signal = pats.get("signal", 0)
+    if detected:
+        pat_icon = "🟢" if pat_signal > 0 else ("🔴" if pat_signal < 0 else "⚪")
+        pat_line = f"Pattern: {pat_icon} {', '.join(detected)}"
+    else:
+        pat_line = "Pattern: —"
+
     lines += [
         "",
         f"H1  : {tf_dir(sc['H1']['score'])}  ({sc['H1']['score']:+.2f})  — trend context",
         f"30m : {tf_dir(sc['30m']['score'])}  ({sc['30m']['score']:+.2f})  — setup confirmed",
         f"1m  : {tf_dir(sc['1m']['score'])}  ({sc['1m']['score']:+.2f})  — trigger active",
         "",
-        f"SL:  {tps['sl']:,.0f}  ({tps['sl_pct']:+.2f}%){sl_note}",
-        f"TP1: {tps['tp1']:,.0f}  ({tps['tp1_pct']:+.2f}%)  RR {tps['tp1_rr']:.1f}{tp1_note}",
-        f"TP2: {tps['tp2']:,.0f}  ({tps['tp2_pct']:+.2f}%)  RR {tps['tp2_rr']:.1f}{tp2_note}",
+        f"Entry: {tps['entry']:,.2f}",
+        f"SL:    {tps['sl']:,.2f}  ({tps['sl_pct']:+.2f}%){sl_note}",
+        f"TP1:   {tps['tp1']:,.2f}  ({tps['tp1_pct']:+.2f}%)  RR {tps['tp1_rr']:.1f}{tp1_note}",
+        f"TP2:   {tps['tp2']:,.2f}  ({tps['tp2_pct']:+.2f}%)  RR {tps['tp2_rr']:.1f}{tp2_note}",
+        "",
+        pat_line,
         "",
         f"Regime: {result['regime']}",
         f"Manip Risk: {result['manip_risk']}/100",

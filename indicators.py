@@ -273,3 +273,75 @@ def higher_highs_lows(df, lookback=20):
     if lh and ll:
         return -1
     return 0
+
+
+# ----------------------------------------------------------------------
+# CANDLESTICK PATTERNS  (TA-Lib backed)
+# ----------------------------------------------------------------------
+def candle_patterns(df, direction=None):
+    """
+    Detect the 14 reversal patterns using TA-Lib on the last candle of df.
+    direction: "LONG" → only bullish patterns, "SHORT" → only bearish, None → all.
+    Returns (detected: list[str], signal: int) — +1 bullish, -1 bearish, 0 neutral.
+    """
+    import talib
+    o = df["open"].values.astype(float)
+    h = df["high"].values.astype(float)
+    l = df["low"].values.astype(float)
+    c = df["close"].values.astype(float)
+
+    CHECKS = [
+        # (talib_func,          display_name,          side)
+        (talib.CDLHAMMER,           "Hammer",               "bull"),
+        (talib.CDLINVERTEDHAMMER,   "Inverted Hammer",      "bull"),
+        (talib.CDLENGULFING,        "Bullish Engulfing",    "bull"),  # >0
+        (talib.CDLPIERCING,         "Piercing Line",        "bull"),
+        (talib.CDLHARAMI,           "Bullish Harami",       "bull"),  # >0
+        (talib.CDLMORNINGSTAR,      "Morning Star",         "bull"),
+        (talib.CDLMORNINGDOJISTAR,  "Morning Doji Star",    "bull"),
+        (talib.CDL3WHITESOLDIERS,   "Three White Soldiers", "bull"),
+        (talib.CDLSHOOTINGSTAR,     "Shooting Star",        "bear"),
+        (talib.CDLEVENINGSTAR,      "Evening Star",         "bear"),
+        (talib.CDLEVENINGDOJISTAR,  "Evening Doji Star",    "bear"),
+        (talib.CDLHANGINGMAN,       "Hanging Man",          "bear"),
+        (talib.CDLDARKCLOUDCOVER,   "Dark Cloud Cover",     "bear"),
+        (talib.CDLENGULFING,        "Bearish Engulfing",    "bear"),  # <0
+        (talib.CDLHARAMI,           "Bearish Harami",       "bear"),  # <0
+        (talib.CDL3BLACKCROWS,      "Three Black Crows",    "bear"),
+    ]
+
+    detected = []
+    for fn, name, side in CHECKS:
+        result = fn(o, h, l, c)
+        # Scan newest→oldest so the first hit gets the most recent label
+        for ago in range(1, 4):          # ago=1 → result[-1] (latest bar)
+            val = result[-ago]
+            if side == "bull" and val > 0:
+                label = name if ago == 1 else f"{name} ({ago}c ago)"
+                detected.append(label)
+                break
+            elif side == "bear" and val < 0:
+                label = name if ago == 1 else f"{name} ({ago}c ago)"
+                detected.append(label)
+                break
+
+    # Remove duplicates that share a TA-Lib function (Engulfing / Harami)
+    seen = set()
+    detected = [p for p in detected if not (p in seen or seen.add(p))]
+
+    BULLISH_NAMES = {"Hammer", "Inverted Hammer", "Bullish Engulfing", "Piercing Line",
+                     "Bullish Harami", "Morning Star", "Morning Doji Star", "Three White Soldiers"}
+    BEARISH_NAMES = {"Shooting Star", "Evening Star", "Evening Doji Star", "Hanging Man",
+                     "Dark Cloud Cover", "Bearish Engulfing", "Bearish Harami", "Three Black Crows"}
+
+    def _base(label):
+        return label.split(" (")[0]  # strip " (2c ago)" suffix for set lookup
+
+    if direction == "LONG":
+        detected = [p for p in detected if _base(p) in BULLISH_NAMES]
+    elif direction == "SHORT":
+        detected = [p for p in detected if _base(p) in BEARISH_NAMES]
+
+    signal = 1 if any(_base(p) in BULLISH_NAMES for p in detected) else \
+            -1 if detected else 0
+    return detected, signal

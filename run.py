@@ -1,5 +1,7 @@
+import html
 import requests
 import pandas as pd
+import indicators as ind
 from engine import analyze_timeframe, full_report
 
 FAPI = "https://fapi.binance.com"
@@ -28,16 +30,25 @@ def fetch_funding(symbol):
 
 
 def get_signal(symbol):
+    from quick_engine import calculate_tp_sl
     funding = fetch_funding(symbol)
+    dfs = {}
     tf_results = {}
     for tf, interval in TF_MAP.items():
         df = fetch_klines(symbol, interval)
+        dfs[tf] = df
         tf_results[tf] = analyze_timeframe(df, funding_rate=funding)
     rep = full_report(tf_results, primary="H1", funding_rate=funding)
-    return {"symbol": symbol, "rep": rep, "tf_results": tf_results, "funding": funding}
+    tp_sl = calculate_tp_sl(dfs["M15"], rep["direction"]) if rep["direction"] != "NEUTRAL" else None
+    patterns, pattern_signal = ind.candle_patterns(dfs["M15"], direction=rep["direction"])
+    return {
+        "symbol": symbol, "rep": rep, "tf_results": tf_results, "funding": funding,
+        "tp_sl": tp_sl,
+        "candle_patterns": {"detected": patterns, "signal": pattern_signal},
+    }
 
 
-def format_telegram_message(symbol, rep, tf_results, funding, prefix=""):
+def format_telegram_message(symbol, rep, tf_results, funding, prefix="", tp_sl=None, candle_patterns=None):
     arrow = {"LONG": "▲ LONG", "SHORT": "▼ SHORT", "NEUTRAL": "■ NEUTRAL"}[rep["direction"]]
     lines = []
     if prefix:
@@ -48,16 +59,37 @@ def format_telegram_message(symbol, rep, tf_results, funding, prefix=""):
         lines.append(f"Funding: {funding:+.4f}%  |  ATR: {rep['atr_pct']:.2f}%")
     lines += [
         f"Regime: <b>{rep['regime']}</b>",
-        f"Hold: {rep['duration']}",
+        f"Hold: {html.escape(rep['duration'])}",
         f"Manip Risk: {rep['manip_risk']}/100",
     ]
     if rep["manip_flags"]:
         for _, msg in rep["manip_flags"]:
-            lines.append(f"⚠ {msg}")
+            lines.append(f"⚠ {html.escape(msg)}")
     lines += ["", "Timeframes:"]
     for tf in ["H4", "H1", "M15"]:
         s = tf_results[tf]["score"]
         d = "LONG" if s > 0.05 else "SHORT" if s < -0.05 else "FLAT"
         lines.append(f"  {tf}: {d} ({s:+.2f})")
+    if tp_sl:
+        tps = tp_sl
+        sl_note  = " (ATR est.)" if tps.get("sl_atr")  else ""
+        tp1_note = " (ATR est.)" if tps.get("tp1_atr") else ""
+        tp2_note = " (ATR est.)" if tps.get("tp2_atr") else ""
+        lines += [
+            "",
+            f"Entry: {tps['entry']:,.2f}",
+            f"SL:    {tps['sl']:,.2f}  ({tps['sl_pct']:+.2f}%){sl_note}",
+            f"TP1:   {tps['tp1']:,.2f}  ({tps['tp1_pct']:+.2f}%)  RR {tps['tp1_rr']:.1f}{tp1_note}",
+            f"TP2:   {tps['tp2']:,.2f}  ({tps['tp2_pct']:+.2f}%)  RR {tps['tp2_rr']:.1f}{tp2_note}",
+        ]
+    if candle_patterns is not None:
+        detected = candle_patterns.get("detected", [])
+        pat_signal = candle_patterns.get("signal", 0)
+        if detected:
+            pat_icon = "🟢" if pat_signal > 0 else ("🔴" if pat_signal < 0 else "⚪")
+            pat_line = f"Pattern: {pat_icon} {', '.join(detected)}"
+        else:
+            pat_line = "Pattern: —"
+        lines += ["", pat_line]
     lines += ["", "<i>Not financial advice. Always use a stop.</i>"]
     return "\n".join(lines)
