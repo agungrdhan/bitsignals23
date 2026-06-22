@@ -251,45 +251,112 @@ def bb_squeeze_breakout(df, n=20, lookback=8):
     return -1, f"Squeeze breakout DOWN (price below mid {pivot:.2f})"
 
 
-def bb_band_walk(df, n=20, lookback=6):
+def bb_consecutive_walk(df, n=20, min_walk=3, lookback=15):
     """
-    In strong trends price 'walks' a Bollinger Band — consecutive closes
-    hugging the upper or lower band. This is continuation, not mean reversion.
+    Counts how many of the MOST RECENT bars close at or outside the same band
+    without interruption. Only a consecutive run qualifies as a walk.
+
+    3 consecutive closes at/outside the upper band → Strong Bullish (continuation)
+    3 consecutive closes at/outside the lower band → Strong Bearish (continuation)
+
+    Score scales with streak length:
+      3 closes = 0.70,  4 = 0.80,  5 = 0.90,  6+ = 1.00
 
     Returns: (score: float in [-1, 1], note: str)
-      > 0 = walking upper band (bullish continuation)
-      < 0 = walking lower band (bearish continuation)
-        0 = no consistent walk
     """
-    if len(df) < n + lookback:
+    if len(df) < n + min_walk:
         return 0.0, "Insufficient data"
 
-    c    = df["close"]
-    ma   = c.rolling(n).mean()
-    sd   = c.rolling(n).std()
-    bb_u = (ma + 2 * sd).iloc[-lookback:].values
-    bb_l = (ma - 2 * sd).iloc[-lookback:].values
-    bb_m = ma.iloc[-lookback:].values
-    cls  = c.iloc[-lookback:].values
+    cls  = df["close"].values
+    ma   = df["close"].rolling(n).mean().values
+    sd   = df["close"].rolling(n).std().values
+    bb_u = ma + 2 * sd
+    bb_l = ma - 2 * sd
+    n_bars = len(df)
 
-    above_upper = sum(1 for i in range(lookback) if cls[i] >= bb_u[i])
-    below_lower = sum(1 for i in range(lookback) if cls[i] <= bb_l[i])
-    above_mid   = sum(1 for i in range(lookback) if cls[i] >  bb_m[i])
-    below_mid   = sum(1 for i in range(lookback) if cls[i] <  bb_m[i])
+    # Walk from the current bar backwards — stop at the first bar that breaks the run
+    consec_above = 0
+    for i in range(n_bars - 1, max(n_bars - lookback - 1, n - 1), -1):
+        if cls[i] >= bb_u[i]:
+            consec_above += 1
+        else:
+            break
 
-    # Strong walk: ≥3 of last 6 closes touching or outside a band
-    if above_upper >= 3:
-        return above_upper / lookback, f"Walking upper BB ({above_upper}/{lookback} closes)"
-    if below_lower >= 3:
-        return -(below_lower / lookback), f"Walking lower BB ({below_lower}/{lookback} closes)"
+    consec_below = 0
+    for i in range(n_bars - 1, max(n_bars - lookback - 1, n - 1), -1):
+        if cls[i] <= bb_l[i]:
+            consec_below += 1
+        else:
+            break
 
-    # Moderate lean: 5+ of 6 closes consistently on one side of midband
-    if above_mid >= 5:
-        return 0.4, f"Riding above BB midline ({above_mid}/{lookback})"
-    if below_mid >= 5:
-        return -0.4, f"Riding below BB midline ({below_mid}/{lookback})"
+    if consec_above >= min_walk:
+        score = min(0.4 + consec_above * 0.1, 1.0)
+        return score, f"Walking upper BB — {consec_above} consecutive closes (Strong Bullish)"
 
-    return 0.0, "Oscillating through midband"
+    if consec_below >= min_walk:
+        score = min(0.4 + consec_below * 0.1, 1.0)
+        return -score, f"Walking lower BB — {consec_below} consecutive closes (Strong Bearish)"
+
+    return 0.0, "No band walk"
+
+
+def bb_reversal_touch(df, n=20, lookback=30):
+    """
+    Detects two SEPARATE (non-consecutive) episodes of a candle closing outside
+    the same Bollinger Band. This signals price is testing and rejecting the
+    level — a reversal rather than a breakout.
+
+    Upper band touched twice (non-consecutively) → Bearish reversal
+    Lower band touched twice (non-consecutively) → Bullish reversal
+
+    A walk (3+ consecutive) takes priority over this signal.
+
+    Returns: (score: float in [-1, 1], note: str)
+    """
+    if len(df) < n + 5:
+        return 0.0, "Insufficient data"
+
+    cls  = df["close"].values
+    ma   = df["close"].rolling(n).mean().values
+    sd   = df["close"].rolling(n).std().values
+    bb_u = ma + 2 * sd
+    bb_l = ma - 2 * sd
+    n_bars = len(df)
+    start  = max(0, n_bars - lookback)
+
+    # Count separate touch episodes (consecutive closes count as one episode)
+    upper_episodes, lower_episodes = 0, 0
+    in_upper, in_lower = False, False
+    currently_upper, currently_lower = False, False
+
+    for i in range(start, n_bars):
+        above = cls[i] >= bb_u[i]
+        below = cls[i] <= bb_l[i]
+
+        if above and not in_upper:
+            upper_episodes += 1
+            in_upper = True
+        elif not above:
+            in_upper = False
+
+        if below and not in_lower:
+            lower_episodes += 1
+            in_lower = True
+        elif not below:
+            in_lower = False
+
+    currently_upper = in_upper   # is the current bar part of a touch?
+    currently_lower = in_lower
+
+    # Reversal fires when: 2+ separate touch episodes AND current bar is the
+    # latest touch (or just came off it) — but NOT if still in a walk (≥3 consec)
+    if upper_episodes >= 2 and currently_upper:
+        return -0.8, f"Double touch upper BB ({upper_episodes} episodes) — reversal Short"
+
+    if lower_episodes >= 2 and currently_lower:
+        return 0.8, f"Double touch lower BB ({lower_episodes} episodes) — reversal Long"
+
+    return 0.0, "No reversal touch pattern"
 
 
 # ----------------------------------------------------------------------

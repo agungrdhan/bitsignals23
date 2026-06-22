@@ -71,15 +71,21 @@ def analyze_timeframe(df, funding_rate=None):
     votes["momentum"]["mfi"] = mv * w["momentum"]["mfi"]; reasons["momentum"].append(f"MFI {m:.0f}")
 
     # ---- VOLATILITY ----
-    pctb, width = ind.bollinger(df)
-    walk_s, walk_note = ind.bb_band_walk(df)
-    if abs(walk_s) >= 0.4:
-        # Trending market: price walking a band is continuation, not mean reversion
-        bbv = walk_s
-        bb_reason = f"BB walk: {walk_note}"
+    pctb, width   = ind.bollinger(df)
+    walk_s, walk_note = ind.bb_consecutive_walk(df)
+    rev_s,  rev_note  = ind.bb_reversal_touch(df)
+
+    if abs(walk_s) >= 0.70:
+        # 3+ consecutive closes at a band → strong trend continuation
+        bbv       = walk_s
+        bb_reason = f"BB: {walk_note}"
+    elif rev_s != 0.0 and abs(walk_s) < 0.70:
+        # 2 separate non-consecutive band touches → reversal; walk takes priority
+        bbv       = rev_s
+        bb_reason = f"BB: {rev_note}"
     else:
-        # Ranging market: %B position as mean-reversion signal
-        bbv = 1 if pctb < 0 else -1 if pctb > 1 else (pctb - 0.5) * 2
+        # No walk, no reversal touch → %B position (mean reversion in ranging mkt)
+        bbv       = 1 if pctb < 0 else -1 if pctb > 1 else (pctb - 0.5) * 2
         bb_reason = f"BB %b {pctb:.2f}"
     votes["volatility"]["bbands"] = bbv * w["volatility"]["bbands"]
     reasons["volatility"].append(bb_reason)
