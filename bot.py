@@ -21,7 +21,8 @@ STATE_FILE = "state.json"
 DEFAULT_STATE = {"symbols": ["BTCUSDT"], "interval": 5, "paused": False}
 
 last_known: dict = {}
-MIN_CONFIDENCE = 60
+MIN_CONFIDENCE      = 60   # minimum for SHORT signals
+MIN_CONFIDENCE_LONG = 70   # stricter bar for LONG signals (counter-trend risk when D1 bearish)
 
 CRYPTO_SUFFIXES = ("USDT", "BTC", "ETH", "BNB", "BUSD", "USDC")
 
@@ -167,10 +168,11 @@ async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
 
             last_known[symbol] = {"direction": direction, "confidence": confidence}
 
-            if confidence < MIN_CONFIDENCE:
+            min_conf = MIN_CONFIDENCE_LONG if direction == "LONG" else MIN_CONFIDENCE
+            if confidence < min_conf:
                 continue
 
-            if prev is None or prev_conf < MIN_CONFIDENCE:
+            if prev is None or (prev_conf < (MIN_CONFIDENCE_LONG if prev_dir == "LONG" else MIN_CONFIDENCE)):
                 prefix = "🔔 NEW SIGNAL"
             elif prev_dir != direction:
                 prefix = "⚡ DIRECTION CHANGE"
@@ -223,10 +225,14 @@ async def _do_mt5_signal(symbol: str, update: Update):
     await update.message.reply_text(f"Fetching {symbol} from MT5...")
     try:
         r = get_mt5_signal(symbol)
-        if r["rep"]["confidence"] < MIN_CONFIDENCE:
+        direction  = r["rep"]["direction"]
+        conf       = r["rep"]["confidence"]
+        min_conf   = MIN_CONFIDENCE_LONG if direction == "LONG" else MIN_CONFIDENCE
+        if conf < min_conf:
             await update.message.reply_text(
                 f"⛔ <b>{symbol}</b> — No signal.\n"
-                f"Confidence <b>{r['rep']['confidence']}%</b> is below the {MIN_CONFIDENCE}% threshold."
+                f"Confidence <b>{conf}%</b> is below the {min_conf}% threshold"
+                f" (LONG requires {MIN_CONFIDENCE_LONG}%)."
                 + CONFIDENCE_EXPLANATION,
                 parse_mode="HTML",
             )
@@ -251,11 +257,14 @@ async def _do_mt5_quick_signal(symbol: str, update: Update):
                 f"No clear direction — skipping quick signal.\n({reason})"
             )
             return
-        if result["confidence"] < MIN_CONFIDENCE:
+        direction = result.get("direction", "")
+        conf      = result["confidence"]
+        min_conf  = MIN_CONFIDENCE_LONG if direction == "LONG" else MIN_CONFIDENCE
+        if conf < min_conf:
             await update.message.reply_text(
                 f"⛔ <b>{symbol}</b> — No quick signal.\n"
-                f"Confidence <b>{result['confidence']}%</b> is below the {MIN_CONFIDENCE}% threshold."
-                + CONFIDENCE_EXPLANATION,
+                f"Confidence <b>{conf}%</b> is below the {min_conf}% threshold"
+                f" (LONG requires {MIN_CONFIDENCE_LONG}%).",
                 parse_mode="HTML",
             )
             return

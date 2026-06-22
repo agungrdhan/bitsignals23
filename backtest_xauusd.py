@@ -18,7 +18,8 @@ from engine import analyze_timeframe
 
 SYMBOL          = "XAUUSDm"
 WARMUP          = 300    # bars needed to warm up indicators before first signal
-MIN_CONF        = 60     # same threshold as the live bot
+MIN_CONF        = 60     # minimum confidence for SHORT signals
+MIN_CONF_LONG   = 70     # stricter bar for LONG signals (counter-trend risk when D1 bearish)
 MAX_BARS_FWD    = 96     # max 96 M15 bars (24h) to find TP/SL before timeout
 FETCH_LIMIT     = 3000   # ~6 months of M15 bars
 FETCH_LIMIT_D1  = 500    # ~2 years of D1 bars (indicators need 200+ bars)
@@ -84,7 +85,8 @@ def run_backtest():
         conf      = rep["confidence"]
         direction = rep["direction"]
 
-        if conf < MIN_CONF or direction == "NEUTRAL":
+        min_required = MIN_CONF_LONG if direction == "LONG" else MIN_CONF
+        if conf < min_required or direction == "NEUTRAL":
             i += EVAL_EVERY
             continue
 
