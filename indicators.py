@@ -205,6 +205,93 @@ def bb_squeeze(df, n=20):
     return bool(bb_u.iloc[-1] < kc_u.iloc[-1] and bb_l.iloc[-1] > kc_l.iloc[-1])
 
 
+def bb_squeeze_breakout(df, n=20, lookback=8):
+    """
+    Detects when a BB squeeze releases with directional conviction.
+
+    A squeeze is ON when BB is inside the Keltner Channel (low volatility).
+    A breakout occurs when the squeeze releases AND price has moved to one side
+    of the midband (EMA20), telling us who won the compression.
+
+    Returns: (score: int -1/0/1, note: str)
+      +1 = bullish breakout from squeeze
+      -1 = bearish breakdown from squeeze
+       0 = no recent squeeze release
+    """
+    if len(df) < n + lookback + 2:
+        return 0, "Insufficient data"
+
+    c    = df["close"]
+    ma   = c.rolling(n).mean()
+    sd   = c.rolling(n).std()
+    bb_u = ma + 2 * sd
+    bb_l = ma - 2 * sd
+    kc   = atr(df, n)
+    mid  = ema(c, n)
+    kc_u = mid + 1.5 * kc
+    kc_l = mid - 1.5 * kc
+
+    # Squeeze state for the last (lookback+1) bars — current bar is last
+    n_bars = len(df)
+    history = [
+        bool(bb_u.iloc[i] < kc_u.iloc[i] and bb_l.iloc[i] > kc_l.iloc[i])
+        for i in range(n_bars - lookback - 1, n_bars)
+    ]
+    current_squeeze = history[-1]
+    prior_had_squeeze = any(history[:-1])
+
+    if current_squeeze or not prior_had_squeeze:
+        return 0, "No squeeze breakout"
+
+    # Squeeze released — direction = current close vs midband
+    price = float(c.iloc[-1])
+    pivot = float(mid.iloc[-1])
+    if price > pivot:
+        return 1, f"Squeeze breakout UP (price above mid {pivot:.2f})"
+    return -1, f"Squeeze breakout DOWN (price below mid {pivot:.2f})"
+
+
+def bb_band_walk(df, n=20, lookback=6):
+    """
+    In strong trends price 'walks' a Bollinger Band — consecutive closes
+    hugging the upper or lower band. This is continuation, not mean reversion.
+
+    Returns: (score: float in [-1, 1], note: str)
+      > 0 = walking upper band (bullish continuation)
+      < 0 = walking lower band (bearish continuation)
+        0 = no consistent walk
+    """
+    if len(df) < n + lookback:
+        return 0.0, "Insufficient data"
+
+    c    = df["close"]
+    ma   = c.rolling(n).mean()
+    sd   = c.rolling(n).std()
+    bb_u = (ma + 2 * sd).iloc[-lookback:].values
+    bb_l = (ma - 2 * sd).iloc[-lookback:].values
+    bb_m = ma.iloc[-lookback:].values
+    cls  = c.iloc[-lookback:].values
+
+    above_upper = sum(1 for i in range(lookback) if cls[i] >= bb_u[i])
+    below_lower = sum(1 for i in range(lookback) if cls[i] <= bb_l[i])
+    above_mid   = sum(1 for i in range(lookback) if cls[i] >  bb_m[i])
+    below_mid   = sum(1 for i in range(lookback) if cls[i] <  bb_m[i])
+
+    # Strong walk: ≥3 of last 6 closes touching or outside a band
+    if above_upper >= 3:
+        return above_upper / lookback, f"Walking upper BB ({above_upper}/{lookback} closes)"
+    if below_lower >= 3:
+        return -(below_lower / lookback), f"Walking lower BB ({below_lower}/{lookback} closes)"
+
+    # Moderate lean: 5+ of 6 closes consistently on one side of midband
+    if above_mid >= 5:
+        return 0.4, f"Riding above BB midline ({above_mid}/{lookback})"
+    if below_mid >= 5:
+        return -0.4, f"Riding below BB midline ({below_mid}/{lookback})"
+
+    return 0.0, "Oscillating through midband"
+
+
 # ----------------------------------------------------------------------
 # VOLUME family
 # ----------------------------------------------------------------------

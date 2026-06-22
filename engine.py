@@ -20,7 +20,7 @@ import manipulation as manip
 WEIGHTS = {
     "trend":      {"ema_stack": 2.0, "macd": 1.0, "adx": 1.5, "supertrend": 1.5, "ichimoku": 1.0},
     "momentum":   {"rsi": 1.0, "stochrsi": 0.8, "cci": 0.7, "williams": 0.6, "roc": 0.6, "mfi": 0.9},
-    "volatility": {"bbands": 0.8, "keltner": 0.8, "squeeze": 0.5},
+    "volatility": {"bbands": 0.8, "keltner": 0.8, "squeeze": 1.2},
     "volume":     {"obv": 1.2, "cvd": 1.0, "vwap": 1.0, "vol_spike": 0.6},
     "structure":  {"sr": 1.5, "hhll": 1.5},
 }
@@ -72,12 +72,28 @@ def analyze_timeframe(df, funding_rate=None):
 
     # ---- VOLATILITY ----
     pctb, width = ind.bollinger(df)
-    bbv = 1 if pctb < 0 else -1 if pctb > 1 else (pctb - 0.5) * 2
-    votes["volatility"]["bbands"] = bbv * w["volatility"]["bbands"]; reasons["volatility"].append(f"BB %b {pctb:.2f}")
+    walk_s, walk_note = ind.bb_band_walk(df)
+    if abs(walk_s) >= 0.4:
+        # Trending market: price walking a band is continuation, not mean reversion
+        bbv = walk_s
+        bb_reason = f"BB walk: {walk_note}"
+    else:
+        # Ranging market: %B position as mean-reversion signal
+        bbv = 1 if pctb < 0 else -1 if pctb > 1 else (pctb - 0.5) * 2
+        bb_reason = f"BB %b {pctb:.2f}"
+    votes["volatility"]["bbands"] = bbv * w["volatility"]["bbands"]
+    reasons["volatility"].append(bb_reason)
+
     kb = ind.keltner_break(df); votes["volatility"]["keltner"] = kb * w["volatility"]["keltner"]
     reasons["volatility"].append(f"Keltner {'breakout up' if kb>0 else 'breakdown' if kb<0 else 'inside'}")
-    sq = ind.bb_squeeze(df); votes["volatility"]["squeeze"] = 0  # squeeze is directionless, used for duration
-    reasons["volatility"].append("Squeeze ON — breakout pending" if sq else "No squeeze")
+
+    sq = ind.bb_squeeze(df)
+    sq_break, sq_note = ind.bb_squeeze_breakout(df)
+    votes["volatility"]["squeeze"] = sq_break * w["volatility"]["squeeze"]
+    if sq_break != 0:
+        reasons["volatility"].append(f"Squeeze: {sq_note}")
+    else:
+        reasons["volatility"].append("Squeeze ON — breakout pending" if sq else "No squeeze")
 
     # ---- VOLUME ----
     obv_dir, _ = ind.obv_slope(df); votes["volume"]["obv"] = obv_dir * w["volume"]["obv"]
